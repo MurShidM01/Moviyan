@@ -1,0 +1,141 @@
+package com.aliedu.app.moviyan.data.provider
+
+import com.aliedu.app.moviyan.core.Net
+import com.aliedu.app.moviyan.core.Text
+import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.str
+import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.data.model.Episode
+import com.aliedu.app.moviyan.data.model.HomeRow
+import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.MediaId
+import com.aliedu.app.moviyan.data.model.MediaType
+import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.Season
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import java.net.URLEncoder
+
+/**
+ * Cinemeta is Stremio's official metadata catalogue: real mainstream movies and
+ * series with IMDb ids, ratings, posters and episode lists. It carries no
+ * streams of its own, so [MediaRepository] looks the title up on the enabled
+ * source providers when the viewer presses play.
+ */
+class CinemetaProvider : Provider {
+    override val kind = ProviderKind.CINEMETA
+
+    private val base = "https://v3-cinemeta.strem.io"
+    private val catalogs = "https://cinemeta-catalogs.strem.io"
+
+    override suspend fun search(query: String, page: Int): List<CatalogItem> = coroutineScope {
+        if (query.isBlank()) return@coroutineScope emptyList()
+        val q = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+        listOf("movie", "series").map { type ->
+            async {
+                runCatching {
+                    val raw = Net.getText("$base/catalog/$type/top/search=$q.json")
+                    parseMetas(Net.json.parseToJsonElement(raw))
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten().distinctBy { it.id.key }
+    }
+
+    override suspend fun home(): List<HomeRow> = coroutineScope {
+        val shelves = listOf(
+            "Popular Movies" to "$catalogs/top/catalog/movie/top.json",
+            "Popular Series" to "$catalogs/top/catalog/series/top.json",
+            "IMDb Featured" to "$catalogs/imdbRating/catalog/movie/imdbRating.json",
+            "New Releases" to "$catalogs/year/catalog/movie/year.json",
+        )
+        shelves.map { (title, url) ->
+            async {
+                val items = runCatching {
+                    parseMetas(Net.json.parseToJsonElement(Net.getText(url)))
+                }.getOrDefault(emptyList())
+                if (items.isEmpty()) null else HomeRow(title, items)
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+    override suspend fun details(id: String): MediaDetails {
+        val (type, cleanId) = splitId(id)
+        val payload = Net.json.parseToJsonElement(Net.getText("$base/meta/$type/$cleanId.json"))
+        val meta = payload.obj("meta") ?: error("Cinemeta title not found")
+
+        val seasons = if (type == "series") parseSeasons(meta) else emptyList()
+
+        return MediaDetails(
+            id = MediaId(kind, "$type:$cleanId"),
+            title = meta.str("name") ?: "Unknown",
+            type = if (type == "series") MediaType.SERIES else MediaType.MOVIE,
+            year = Text.year(meta.str("releaseInfo")),
+            description = meta.str("description"),
+            tagline = meta.str("tagline"),
+            rating = meta.str("imdbRating"),
+            director = names(meta, "director"),
+            stars = names(meta, "cast"),
+            poster = upgradePoster(meta.str("poster")),
+            duration = meta.str("runtime"),
+            genres = meta.array("genre").mapNotNull { it.strOrNull() },
+            seasons = seasons,
+        )
+    }
+
+    /** Cinemeta has no sources; the repository bridges to real providers. */
+    override suspend fun releases(id: String, season: Int, episode: Int): List<Release> = emptyList()
+
+    private fun parseSeasons(meta: JsonObject): List<Season> {
+        val parsed = meta.array("videos").mapNotNull { video ->
+            val season = video.str("season")?.toIntOrNull() ?: return@mapNotNull null
+            val number = video.str("number")?.toIntOrNull()
+                ?: video.str("episode")?.toIntOrNull()
+                ?: return@mapNotNull null
+            Triple(season, number, video.str("name") ?: video.str("title"))
+        }
+        // Skip the specials shelf when real seasons exist.
+        val positive = parsed.filter { it.first > 0 }
+        val use = positive.ifEmpty { parsed }
+        return use.groupBy { it.first }.toSortedMap().map { (number, episodes) ->
+            Season(
+                number,
+                episodes.sortedBy { it.second }.map { Episode(number, it.second, it.third) },
+            )
+        }
+    }
+
+    private fun parseMetas(payload: JsonElement): List<CatalogItem> =
+        payload.array("metas").mapNotNull { meta ->
+            val id = meta.str("id") ?: return@mapNotNull null
+            val type = meta.str("type") ?: "movie"
+            val title = meta.str("name") ?: return@mapNotNull null
+            CatalogItem(
+                id = MediaId(kind, "$type:$id"),
+                title = title,
+                type = if (type == "series") MediaType.SERIES else MediaType.MOVIE,
+                year = Text.year(meta.str("releaseInfo")),
+                poster = upgradePoster(meta.str("poster")),
+                backdrop = meta.str("background"),
+                rating = meta.str("imdbRating"),
+            )
+        }.filter { it.title.isNotBlank() }
+
+    private fun names(meta: JsonObject, key: String): String? =
+        meta.array(key).mapNotNull { it.strOrNull() }.joinToString(", ").takeIf { it.isNotBlank() }
+
+    private fun JsonElement.strOrNull(): String? =
+        runCatching { (this as? kotlinx.serialization.json.JsonPrimitive)?.content }.getOrNull()
+            ?.takeIf { it.isNotBlank() && it != "null" }
+
+    private fun upgradePoster(url: String?): String? =
+        url?.replace("/poster/small/", "/poster/large/")
+
+    private fun splitId(id: String): Pair<String, String> =
+        if (id.startsWith("series:")) "series" to id.removePrefix("series:")
+        else "movie" to id.removePrefix("movie:")
+}

@@ -1,0 +1,64 @@
+package com.aliedu.app.moviyan.data.provider
+
+import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.data.model.Header
+import com.aliedu.app.moviyan.data.model.HomeRow
+import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.PlaybackSource
+import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.Subtitle
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+@Serializable
+data class AddonConfig(
+    val manifestUrl: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val providesStream: Boolean = false,
+    val providesMeta: Boolean = false,
+    val providesCatalog: Boolean = false,
+)
+
+object AddonRegistry {
+    @Volatile
+    var addons: List<AddonConfig> = emptyList()
+}
+
+interface Provider {
+    val kind: ProviderKind
+
+    suspend fun search(query: String, page: Int = 1): List<CatalogItem>
+
+    suspend fun details(id: String): MediaDetails
+
+    suspend fun releases(id: String, season: Int, episode: Int): List<Release>
+
+    suspend fun home(): List<HomeRow> = emptyList()
+
+    suspend fun subtitles(details: MediaDetails, release: Release): List<Subtitle> = emptyList()
+
+    suspend fun resolve(release: Release): PlaybackSource? {
+        val mirror = release.mirrors.firstOrNull() ?: return null
+        return PlaybackSource(
+            url = mirror.url,
+            headers = mirror.headers,
+            subtitles = emptyList(),
+            label = mirror.label,
+        )
+    }
+}
+
+fun headersOf(vararg pairs: Pair<String, String>): List<Header> =
+    pairs.map { Header(it.first, it.second) }
+
+fun JsonObject.headerMap(key: String): List<Header> {
+    val value = this[key] ?: return emptyList()
+    val obj = value as? JsonObject ?: return emptyList()
+    val request = obj["request"] as? JsonObject ?: obj
+    return request.entries.mapNotNull { (k, v) ->
+        val text = runCatching { (v as kotlinx.serialization.json.JsonPrimitive).content }.getOrNull()
+        if (text.isNullOrBlank()) null else Header(k, text)
+    }
+}

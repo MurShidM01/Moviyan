@@ -1,0 +1,197 @@
+package com.aliedu.app.moviyan.data.repository
+
+import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.data.model.HomeRow
+import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.PlaybackSource
+import com.aliedu.app.moviyan.data.model.ProviderFailure
+import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.ReleaseBundle
+import com.aliedu.app.moviyan.data.model.SearchBundle
+import com.aliedu.app.moviyan.data.model.Subtitle
+import com.aliedu.app.moviyan.data.prefs.Store
+import com.aliedu.app.moviyan.data.provider.CinemetaProvider
+import com.aliedu.app.moviyan.data.provider.CircleFtpProvider
+import com.aliedu.app.moviyan.data.provider.DhakaFlixProvider
+import com.aliedu.app.moviyan.data.provider.DramachiProvider
+import com.aliedu.app.moviyan.data.provider.FourKHdHubProvider
+import com.aliedu.app.moviyan.data.provider.MovieBoxProvider
+import com.aliedu.app.moviyan.data.provider.Provider
+import com.aliedu.app.moviyan.data.provider.StremioProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+class MediaRepository(private val store: Store) {
+    private val all: List<Provider> = listOf(
+        MovieBoxProvider(),
+        FourKHdHubProvider(),
+        DramachiProvider(),
+        CinemetaProvider(),
+        CircleFtpProvider(),
+        DhakaFlixProvider(),
+        StremioProvider(),
+    )
+
+    fun provider(kind: ProviderKind): Provider =
+        all.first { it.kind == kind }
+
+    fun providers(): List<Provider> = all
+
+    suspend fun search(query: String, kinds: Set<ProviderKind>): SearchBundle = coroutineScope {
+        val targets = all.filter { it.kind in kinds }
+        val results = targets.map { provider ->
+            async {
+                runCatching { provider.search(query, 1) }
+                    .fold(
+                        onSuccess = { provider.kind to it },
+                        onFailure = { provider.kind to it },
+                    )
+            }
+        }.awaitAll()
+
+        val items = mutableListOf<CatalogItem>()
+        val failures = mutableListOf<ProviderFailure>()
+        results.forEach { (kind, value) ->
+            when (value) {
+                is List<*> -> @Suppress("UNCHECKED_CAST") items += value as List<CatalogItem>
+                else -> failures += ProviderFailure(kind, (value as Throwable).friendly())
+            }
+        }
+        val deduped = items.distinctBy { it.id.key }
+            .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
+        SearchBundle(deduped, failures)
+    }
+
+    /** Home shelves from every enabled provider that can build one. */
+    suspend fun home(kinds: Set<ProviderKind>): List<HomeRow> = coroutineScope {
+        val targets = all.filter { it.kind in kinds }
+        val shelves = targets.map { provider ->
+            async { runCatching { provider.home() }.getOrDefault(emptyList()) }
+        }.awaitAll()
+
+        val seen = mutableSetOf<String>()
+        val rows = mutableListOf<HomeRow>()
+        shelves.forEach { list ->
+            list.forEach { row ->
+                val items = row.items.filter { seen.add(it.id.key) }
+                if (items.isNotEmpty()) rows += HomeRow(row.title, items)
+            }
+        }
+        rows
+    }
+
+    suspend fun details(id: com.aliedu.app.moviyan.data.model.MediaId): MediaDetails =
+        provider(id.provider).details(id.value)
+
+    suspend fun releases(
+        details: MediaDetails,
+        season: Int,
+        episode: Int,
+        kinds: Set<ProviderKind>? = null,
+    ): ReleaseBundle = coroutineScope {
+        if (details.id.provider == ProviderKind.CINEMETA) {
+            return@coroutineScope bridgedReleases(details, season, episode, kinds)
+        }
+        val provider = provider(details.id.provider)
+        val s = if (details.isSeries) season else 0
+        val e = if (details.isSeries) episode else 0
+        val result = runCatching { provider.releases(details.id.value, s, e) }
+        val releases = result.getOrDefault(emptyList())
+        val failures = result.exceptionOrNull()?.let {
+            listOf(ProviderFailure(provider.kind, it.friendly()))
+        } ?: emptyList()
+        ReleaseBundle(releases, emptyList(), failures)
+    }
+
+    /**
+     * Cinemeta knows the title but has no files, so search every enabled source
+     * for the same name and collect whatever releases it can offer.
+     */
+    private suspend fun bridgedReleases(
+        details: MediaDetails,
+        season: Int,
+        episode: Int,
+        kinds: Set<ProviderKind>?,
+    ): ReleaseBundle = coroutineScope {
+        val allowed = kinds ?: all.map { it.kind }.toSet()
+        val targets = all.filter {
+            it.kind != ProviderKind.CINEMETA && it.kind in allowed && !it.kind.needsBdix
+        }
+        val s = if (details.isSeries) season else 0
+        val e = if (details.isSeries) episode else 0
+
+        val found = targets.map { provider ->
+            async {
+                runCatching {
+                    val hits = provider.search(details.title, 1)
+                    val match = bestMatch(hits, details) ?: return@runCatching emptyList()
+                    provider.releases(match.id.value, s, e)
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten()
+
+        val releases = found
+            .distinctBy { it.directUrl ?: "${it.provider}:${it.filename}" }
+            .sortedWith(compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes })
+
+        ReleaseBundle(
+            releases = releases,
+            subtitles = emptyList(),
+            failures = if (releases.isEmpty()) {
+                listOf(ProviderFailure(ProviderKind.CINEMETA, "No enabled source has this title"))
+            } else emptyList(),
+        )
+    }
+
+    private fun bestMatch(hits: List<CatalogItem>, details: MediaDetails): CatalogItem? {
+        if (hits.isEmpty()) return null
+        val want = normalise(details.title)
+        if (want.isBlank()) return null
+        val year = details.year
+        return hits.firstOrNull {
+            normalise(it.title) == want && (year == null || it.year == null || it.year == year)
+        } ?: hits.firstOrNull { normalise(it.title) == want }
+        ?: hits.firstOrNull {
+            val candidate = normalise(it.title)
+            candidate.isNotBlank() && (candidate.contains(want) || want.contains(candidate))
+        }
+    }
+
+    private fun normalise(value: String): String =
+        value.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    suspend fun resolve(release: Release, details: MediaDetails): PlaybackSource? {
+        val provider = provider(release.provider)
+        val source = provider.resolve(release) ?: return null
+        val subtitles = mutableListOf<Subtitle>()
+        // Subtitles are keyed by the source provider's own id; skip them when the
+        // title came from Cinemeta and the ids do not line up.
+        if (details.id.provider == release.provider) {
+            runCatching { provider.subtitles(details, release) }
+                .getOrDefault(emptyList())
+                .let { subtitles += it }
+        }
+        if (!release.subtitle.isNullOrBlank()) {
+            subtitles += Subtitle("Addon subtitle", release.subtitle, null)
+        }
+        return source.copy(subtitles = subtitles.distinctBy { it.url })
+    }
+
+    suspend fun resolveAny(release: Release, details: MediaDetails): PlaybackSource? =
+        resolve(release, details)
+}
+
+private fun Throwable.friendly(): String {
+    android.util.Log.e("MoviyanNet", "provider failure: ${javaClass.simpleName}: $message")
+    val message = message ?: javaClass.simpleName
+    return when {
+        message.contains("Unable to resolve host", true) ||
+            message.contains("Failed to connect", true) ||
+            message.contains("timeout", true) ||
+            message.contains("timed out", true) -> "Network unreachable"
+        message.startsWith("HTTP 4") -> "Blocked by provider ($message)"
+        else -> message.take(90)
+    }
+}

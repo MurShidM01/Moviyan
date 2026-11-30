@@ -1,0 +1,428 @@
+package com.aliedu.app.moviyan.data.download
+
+import android.content.Context
+import android.os.Environment
+import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.data.db.DbJson
+import com.aliedu.app.moviyan.data.db.DownloadDao
+import com.aliedu.app.moviyan.data.db.DownloadEntity
+import com.aliedu.app.moviyan.data.db.DownloadStatus
+import com.aliedu.app.moviyan.data.model.Header
+import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.MediaId
+import com.aliedu.app.moviyan.data.model.MediaType
+import com.aliedu.app.moviyan.data.model.PlaybackSource
+import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.Subtitle
+import com.aliedu.app.moviyan.core.CronetNet
+import com.aliedu.app.moviyan.core.HttpStatusException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+
+data class DownloadItem(
+    val entity: DownloadEntity,
+    val liveBytes: Long,
+    val liveTotal: Long,
+    val speed: Long,
+) {
+    val progress: Float
+        get() = if (liveTotal > 0) (liveBytes.toFloat() / liveTotal).coerceIn(0f, 1f)
+        else entity.progress
+
+    val isActive: Boolean
+        get() = entity.status == DownloadStatus.DOWNLOADING || entity.status == DownloadStatus.QUEUED
+
+    val isPaused: Boolean get() = entity.status == DownloadStatus.PAUSED
+    val isFailed: Boolean get() = entity.status == DownloadStatus.FAILED
+    val isComplete: Boolean get() = entity.status == DownloadStatus.COMPLETED
+
+    val etaSeconds: Long?
+        get() = if (speed > 0 && liveTotal > liveBytes) (liveTotal - liveBytes) / speed else null
+}
+
+private data class Live(val bytes: Long, val total: Long, val speed: Long)
+
+/**
+ * OkHttp-backed downloader with HTTP range resume, live progress and a Room
+ * record per file. Pausing keeps the partial file; resuming continues from the
+ * exact byte instead of starting over.
+ */
+class DownloadEngine(
+    private val context: Context,
+    private val dao: DownloadDao,
+    private val scope: CoroutineScope,
+) {
+    private val live = MutableStateFlow<Map<String, Live>>(emptyMap())
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    val items: StateFlow<List<DownloadItem>> =
+        combine(dao.observe(), live) { rows, runtime ->
+            rows.map { row ->
+                val r = runtime[row.id]
+                DownloadItem(
+                    entity = row,
+                    liveBytes = r?.bytes ?: row.downloadedBytes,
+                    liveTotal = r?.total?.takeIf { it > 0 } ?: row.totalBytes,
+                    speed = r?.speed ?: 0L,
+                )
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val usedBytes: StateFlow<Long> =
+        dao.observeUsedBytes().stateIn(scope, SharingStarted.Eagerly, 0L)
+
+    init {
+        scope.launch(Dispatchers.IO) { dao.markInterrupted() }
+    }
+
+    /** Folder the app owns: Android/data/<package>/files/Movies/Moviyan */
+    fun storageDir(): File {
+        val root = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        return File(root, "Moviyan").apply { mkdirs() }
+    }
+
+    fun isDirectFile(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return DIRECT_EXTENSIONS.any { path.endsWith(it) }
+    }
+
+    suspend fun enqueue(details: MediaDetails, release: Release, source: PlaybackSource): Boolean {
+        if (!isDirectFile(source.url)) return false
+        val season = release.season ?: 0
+        val episode = release.episode ?: 0
+        val id = buildString {
+            append(details.id.key)
+            append(":s").append(season).append("e").append(episode)
+            append(":").append(release.quality ?: "hd")
+            append(":").append(release.resourceId ?: release.filename.hashCode())
+        }
+        val existing = dao.get(id)
+        if (existing != null && existing.status != DownloadStatus.FAILED) return true
+
+        val ext = extensionOf(source.url)
+        val name = relativePathFor(details, release, ext)
+        val file = File(storageDir(), name)
+        file.parentFile?.mkdirs()
+        val now = System.currentTimeMillis()
+
+        dao.upsert(
+            DownloadEntity(
+                id = id,
+                mediaKey = details.id.key,
+                detailsJson = DbJson.encodeToString(MediaDetails.serializer(), details),
+                title = details.title,
+                poster = details.poster,
+                provider = details.id.provider.name,
+                season = season,
+                episode = episode,
+                quality = release.quality,
+                url = source.url,
+                headersJson = DbJson.encodeToString(ListSerializer(Header.serializer()), source.headers),
+                subtitlesJson = DbJson.encodeToString(ListSerializer(Subtitle.serializer()), source.subtitles),
+                fileName = name,
+                filePath = file.absolutePath,
+                totalBytes = 0,
+                downloadedBytes = 0,
+                status = DownloadStatus.QUEUED,
+                error = null,
+                createdAt = now,
+                updatedAt = now,
+            )
+        )
+        start(id)
+        return true
+    }
+
+    fun pause(id: String) {
+        jobs.remove(id)?.cancel()
+        scope.launch(Dispatchers.IO) {
+            dao.setStatus(id, DownloadStatus.PAUSED, null)
+            live.update { it - id }
+        }
+    }
+
+    fun resume(id: String) {
+        scope.launch(Dispatchers.IO) {
+            val row = dao.get(id) ?: return@launch
+            if (row.status == DownloadStatus.COMPLETED) return@launch
+            dao.setStatus(id, DownloadStatus.QUEUED, null)
+        }
+        start(id)
+    }
+
+    fun retry(id: String) = resume(id)
+
+    fun pauseAll() {
+        items.value.filter { it.isActive }.forEach { pause(it.entity.id) }
+    }
+
+    fun resumeAll() {
+        items.value.filter { it.isPaused || it.isFailed }.forEach { resume(it.entity.id) }
+    }
+
+    fun cancel(id: String) {
+        jobs.remove(id)?.cancel()
+        scope.launch(Dispatchers.IO) {
+            val row = dao.get(id)
+            row?.filePath?.let { path ->
+                File(path).delete()
+                File("$path.part").delete()
+            }
+            dao.delete(id)
+            live.update { it - id }
+        }
+    }
+
+    fun removeCompleted(id: String) = cancel(id)
+
+    /**
+     * Reconciles the database with the filesystem. A completed row is only
+     * truthful while its file is still where we left it; if the viewer moved or
+     * deleted it with a file manager, the row has to go with it.
+     */
+    suspend fun verifyFiles() = withContext(Dispatchers.IO) {
+        dao.completed().forEach { row ->
+            val file = row.filePath?.let(::File) ?: File(storageDir(), row.fileName)
+            if (!file.exists()) {
+                File(file.absolutePath + ".part").delete()
+                dao.delete(row.id)
+                live.update { it - row.id }
+            }
+        }
+    }
+
+    private fun start(id: String) {
+        if (jobs[id]?.isActive == true) return
+        val job = scope.launch(Dispatchers.IO) {
+            val row = dao.get(id) ?: return@launch
+            if (row.status == DownloadStatus.COMPLETED) return@launch
+            DownloadService.ensureRunning(context)
+            dao.setStatus(id, DownloadStatus.DOWNLOADING, null)
+            try {
+                runDownload(row)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                dao.setStatus(id, DownloadStatus.FAILED, ErrorText.of(t))
+                live.update { it - id }
+            } finally {
+                jobs.remove(id)
+            }
+        }
+        jobs[id] = job
+        job.invokeOnCompletion { cause ->
+            if (cause != null && cause !is CancellationException) {
+                scope.launch(Dispatchers.IO) {
+                    dao.setStatus(id, DownloadStatus.FAILED, ErrorText.of(cause))
+                    live.update { it - id }
+                }
+            }
+        }
+    }
+
+    private suspend fun runDownload(row: DownloadEntity) = coroutineScope {
+        val target = File(row.filePath ?: File(storageDir(), row.fileName).absolutePath)
+        target.parentFile?.mkdirs()
+        val part = File(target.absolutePath + ".part")
+
+        var existing = if (part.exists()) part.length() else 0L
+        if (existing > 0 && row.totalBytes > 0 && existing >= row.totalBytes) {
+            finish(row, part, target, existing)
+            return@coroutineScope
+        }
+
+        val headers = runCatching {
+            DbJson.decodeFromString(ListSerializer(Header.serializer()), row.headersJson)
+        }.getOrDefault(emptyList())
+
+        val written = AtomicLong(existing)
+        val total = AtomicLong(row.totalBytes)
+
+        val ticker = launch(Dispatchers.IO) {
+            var sampleBytes = existing
+            var sampleTime = System.currentTimeMillis()
+            while (isActive) {
+                delay(600)
+                val now = System.currentTimeMillis()
+                val current = written.get()
+                val elapsed = max(1L, now - sampleTime)
+                val speed = ((current - sampleBytes) * 1000 / elapsed).coerceAtLeast(0)
+                sampleBytes = current
+                sampleTime = now
+                live.update { it + (row.id to Live(current, total.get(), speed)) }
+                dao.setProgress(row.id, current)
+            }
+        }
+
+        var attempt = 0
+        try {
+            while (true) {
+                val headerMap = buildMap {
+                    headers.forEach { h -> put(h.name, h.value) }
+                    // No Referer/Origin and no browser UA: the signed media URLs
+                    // reject both with 428/429.
+                    if (keys.none { k -> k.equals("Accept", true) }) put("Accept", "*/*")
+                    if (existing > 0) put("Range", "bytes=$existing-")
+                }
+                try {
+                    val result = CronetNet.downloadTo(
+                        url = row.url,
+                        target = part,
+                        startOffset = existing,
+                        headers = headerMap,
+                        userAgent = com.aliedu.app.moviyan.core.Net.MEDIA_UA,
+                    ) { w, t ->
+                        written.set(w)
+                        if (t > 0) total.set(t)
+                    }
+                    if (total.get() > 0) dao.setTotal(row.id, total.get())
+                    finish(row, part, target, result)
+                    return@coroutineScope
+                } catch (e: HttpStatusException) {
+                    // The CDN throttles bursts; back off and try the same byte again.
+                    if ((e.code == 429 || e.code == 503) && attempt < 4) {
+                        attempt++
+                        delay(1500L * attempt)
+                        existing = if (part.exists()) part.length() else 0L
+                        continue
+                    }
+                    val reason = when (e.code) {
+                        428 -> "This mirror needs a browser session — try another source"
+                        429 -> "Server busy (429) — try again shortly"
+                        403, 401 -> "This mirror refused the download"
+                        404 -> "File no longer exists on this mirror"
+                        else -> "HTTP ${e.code}"
+                    }
+                    throw IOException(reason, e)
+                } catch (io: IOException) {
+                    val reached = if (part.exists()) part.length() else existing
+                    val expected = total.get()
+                    if (attempt < 2 && expected > 0 && reached < expected) {
+                        attempt++
+                        existing = reached
+                        delay(900L * attempt)
+                        continue
+                    }
+                    throw io
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            return@coroutineScope
+        } finally {
+            ticker.cancel()
+        }
+    }
+
+    private suspend fun finish(row: DownloadEntity, part: File, target: File, bytes: Long) {
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) {
+            part.copyTo(target, overwrite = true)
+            part.delete()
+        }
+        dao.complete(row.id, target.absolutePath, bytes)
+        live.update { it - row.id }
+    }
+
+    private fun parseContentRangeTotal(header: String?): Long? {
+        if (header == null) return null
+        val total = header.substringAfter('/', "").trim()
+        return total.toLongOrNull()
+    }
+
+    private fun extensionOf(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return if (ext.length in 2..4) ".$ext" else ".mp4"
+    }
+
+    /**
+     * Media-library layout under Movies/Moviyan:
+     *   Inception (2010)/Inception (2010) [1080p].mp4
+     *   Game of Thrones (2011)/Season 01/Game of Thrones S01E02 [1080p].mp4
+     */
+    private fun relativePathFor(details: MediaDetails, release: Release, ext: String): String {
+        val title = safeName(details.title)
+        val year = details.year?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val quality = release.quality?.let { " [$it]" }.orEmpty()
+        val season = release.season ?: 0
+        val folder = "$title$year"
+        return if (season > 0) {
+            val s = season.toString().padStart(2, '0')
+            val e = (release.episode ?: 0).toString().padStart(2, '0')
+            "$folder/Season $s/$title S${s}E$e$quality$ext"
+        } else {
+            "$folder/$title$year$quality$ext"
+        }
+    }
+
+    private fun safeName(raw: String): String = raw
+        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(90)
+        .ifBlank { "video" }
+
+    companion object {
+        private val DIRECT_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts")
+    }
+}
+
+/* --------------------------- playback helper --------------------------- */
+
+fun DownloadEntity.toPlaybackSource(): PlaybackSource {
+    val subs = runCatching {
+        DbJson.decodeFromString(ListSerializer(Subtitle.serializer()), subtitlesJson)
+    }.getOrDefault(emptyList())
+    return PlaybackSource(
+        url = "file://${filePath.orEmpty()}",
+        headers = emptyList(),
+        subtitles = subs,
+        label = "Downloaded",
+    )
+}
+
+fun DownloadEntity.toDetails(): MediaDetails =
+    runCatching { DbJson.decodeFromString(MediaDetails.serializer(), detailsJson) }
+        .getOrElse {
+            MediaDetails(
+                id = MediaId(
+                    runCatching { ProviderKind.valueOf(provider) }.getOrDefault(ProviderKind.MOVIEBOX),
+                    mediaKey.substringAfter(':', mediaKey),
+                ),
+                title = title,
+                type = if (season > 0) MediaType.SERIES else MediaType.MOVIE,
+                poster = poster,
+            )
+        }
+
+fun DownloadEntity.toRelease(): Release = Release(
+    provider = runCatching { ProviderKind.valueOf(provider) }.getOrDefault(ProviderKind.MOVIEBOX),
+    filename = fileName,
+    quality = quality,
+    season = season.takeIf { it > 0 },
+    episode = episode.takeIf { it > 0 },
+    resourceId = id,
+)

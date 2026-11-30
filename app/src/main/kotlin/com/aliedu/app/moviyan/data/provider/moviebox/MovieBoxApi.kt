@@ -1,0 +1,461 @@
+package com.aliedu.app.moviyan.data.provider.moviebox
+
+import com.aliedu.app.moviyan.core.Net
+import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.double
+import com.aliedu.app.moviyan.core.int
+import com.aliedu.app.moviyan.core.long
+import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.str
+import com.aliedu.app.moviyan.data.model.AudioTrack
+import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.data.model.Episode
+import com.aliedu.app.moviyan.data.model.Header
+import com.aliedu.app.moviyan.data.model.HomeRow
+import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.MediaId
+import com.aliedu.app.moviyan.data.model.MediaType
+import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.Season
+import com.aliedu.app.moviyan.data.model.SourceMirror
+import com.aliedu.app.moviyan.data.model.Subtitle
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import android.util.Log
+import java.util.Base64
+
+class MovieBoxApi {
+    private val hosts = listOf(
+        "https://api6.aoneroom.com",
+        "https://api5.aoneroom.com",
+        "https://api4.aoneroom.com",
+        "https://api4sg.aoneroom.com",
+        "https://api3.aoneroom.com",
+        "https://api6sg.aoneroom.com",
+        "https://api.inmoviebox.com",
+    )
+    private val retryCodes = setOf(403, 406, 407, 429, 500, 502, 503, 504)
+    private val identity = MovieBoxCrypto.identity()
+
+    @Volatile private var token: String? = null
+    @Volatile private var tokenExpiry: Long = 0
+    @Volatile private var hostIndex = 0
+
+    val userAgent: String get() = identity.userAgent
+
+    private fun tokenValid(): Boolean {
+        val t = token ?: return false
+        return t.isNotBlank() && (tokenExpiry == 0L || System.currentTimeMillis() / 1000 + 60 < tokenExpiry)
+    }
+
+    private fun parseJwtExp(jwt: String): Long {
+        return runCatching {
+            val payload = jwt.split('.').getOrNull(1) ?: return 0
+            val bytes = Base64.getUrlDecoder().decode(payload.padEnd((payload.length + 3) / 4 * 4, '='))
+            val obj = Net.json.parseToJsonElement(String(bytes)) as JsonObject
+            obj.long("exp") ?: 0
+        }.getOrDefault(0)
+    }
+
+    private suspend fun login(): String {
+        val path = "/wefeed-mobile-bff/user-api/visitor-login"
+        val body = "{}"
+        val result = requestHosts("POST", path, body, null)
+        val newToken = result.str("token") ?: error("MovieBox login failed")
+        token = newToken
+        tokenExpiry = parseJwtExp(newToken)
+        return newToken
+    }
+
+    private suspend fun ensureToken(): String {
+        if (tokenValid()) return token!!
+        return login()
+    }
+
+    private suspend fun request(method: String, path: String, body: String?): JsonElement {
+        var auth = ensureToken()
+        var result = runCatching { requestHosts(method, path, body, auth) }
+        if (result.isFailure || (result.getOrNull()?.let { it.str("error") } != null)) {
+            token = null
+            auth = ensureToken()
+            result = runCatching { requestHosts(method, path, body, auth) }
+        }
+        return result.getOrElse { throw it }
+    }
+
+    private suspend fun requestHosts(
+        method: String,
+        path: String,
+        body: String?,
+        auth: String?,
+    ): JsonElement {
+        val start = hostIndex
+        var lastError: Throwable? = null
+        for (i in hosts.indices) {
+            val idx = (start + i) % hosts.size
+            val url = hosts[idx] + path
+            val headers = MovieBoxCrypto.headers(method, url, body, auth, identity)
+            try {
+                val response = if (method == "POST") {
+                    Net.postJson(url, body ?: "{}", headers, identity.userAgent)
+                } else {
+                    Net.get(url, headers, identity.userAgent)
+                }
+                Log.e("MoviyanNet", "MB ${method} ${path.take(50)} -> ${response.code}")
+                if (response.code in retryCodes || !response.isSuccessful) {
+                    lastError = IllegalStateException("HTTP ${response.code}")
+                    hostIndex = (idx + 1) % hosts.size
+                    continue
+                }
+                val parsed = Net.json.parseToJsonElement(response.body)
+                hostIndex = idx
+                return parsed.obj("data") ?: parsed
+            } catch (t: Throwable) {
+                Log.e("MoviyanNet", "MB host fail: ${t.message}")
+                lastError = t
+                hostIndex = (idx + 1) % hosts.size
+            }
+        }
+        throw lastError ?: IllegalStateException("MovieBox hosts exhausted")
+    }
+
+    suspend fun search(query: String, page: Int = 1): List<CatalogItem> {
+        val body = buildJsonObject {
+            put("keyword", query)
+            put("page", page)
+            put("perPage", 15)
+            put("subjectType", 0)
+        }.toString()
+        val payload = request("POST", "/wefeed-mobile-bff/subject-api/search/v2", body)
+        return parseSearch(payload)
+    }
+
+    suspend fun home(page: Int = 1): List<HomeRow> {
+        val payload = request("GET", "/wefeed-mobile-bff/tab-operating?page=$page&tabId=2&version=", null)
+        val groups = payload.array("items").ifEmpty { (payload as? JsonArray)?.toList() ?: emptyList() }
+        val rows = mutableListOf<HomeRow>()
+        val seen = mutableSetOf<String>()
+        groups.forEachIndexed { index, group ->
+            val subjects = mutableListOf<JsonElement>()
+            val backdrops = mutableMapOf<String, String>()
+            group.obj("banner")?.array("banners")?.forEach { b ->
+                val subject = b.obj("subject")
+                if (subject != null) {
+                    val sid = subject.str("subjectId") ?: subject.str("id")
+                    val art = b.obj("image")?.str("url")
+                    if (sid != null && art != null) backdrops[sid] = art
+                    subjects.add(subject)
+                }
+            }
+            group.obj("customData")?.array("items")?.forEach { c ->
+                c.obj("subject")?.let { subjects.add(it) }
+            }
+            group.array("subjects").forEach { subjects.add(it) }
+            val items = subjects.mapNotNull { subject ->
+                val sid = subject.str("subjectId") ?: subject.str("id")
+                parseSubject(subject, backdrops[sid])
+            }.filter { seen.add(it.id.key) }
+            if (items.isNotEmpty()) {
+                val rawTitle = group.str("title") ?: group.str("name")
+                val title = if (group.str("type") == "BANNER" || rawTitle == null) {
+                    "Featured"
+                } else {
+                    com.aliedu.app.moviyan.core.Text.clean(rawTitle)
+                        .ifBlank { "More to Explore" }
+                }
+                rows.add(HomeRow(title, items))
+            }
+        }
+        return rows
+    }
+
+    suspend fun details(id: String): MediaDetails {
+        val payload = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
+        val subject = payload.obj("subject") ?: payload
+        val stype = subject.int("subjectType") ?: subject.int("stype") ?: 1
+        val seasons = mutableListOf<Season>()
+        if (stype == 2) {
+            runCatching {
+                val info = request("GET", "/wefeed-mobile-bff/subject-api/season-info?subjectId=$id", null)
+                val list = info.array("seasons").ifEmpty { info.array("items") }
+                list.forEach { s ->
+                    val se = s.int("se") ?: s.int("season") ?: 1
+                    val eps = s.array("episodeNumbers").mapNotNull {
+                        (it as? JsonPrimitive)?.content?.toIntOrNull()
+                    }
+                    val maxEp = s.int("maxEp") ?: 0
+                    val numbers = if (eps.isNotEmpty()) eps else (1..maxEp).toList()
+                    seasons.add(Season(se, numbers.map { Episode(se, it) }))
+                }
+            }
+        }
+        return parseDetails(subject, seasons)
+    }
+
+    suspend fun releases(id: String, season: Int, episode: Int): List<Release> {
+        val out = mutableListOf<Release>()
+        val seen = mutableSetOf<String>()
+
+        runCatching {
+            val details = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
+            out += parseDetectorReleases(details, season, episode)
+        }
+
+        val playInfoPath = if (season == 0 && episode == 0) {
+            "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$id"
+        } else {
+            "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$id&se=$season&ep=$episode"
+        }
+        runCatching {
+            val playInfo = request("GET", playInfoPath, null)
+            out += parsePlayInfo(playInfo, season, episode)
+        }
+
+        runCatching {
+            val resourcePath = if (season == 0 && episode == 0) {
+                "/wefeed-mobile-bff/subject-api/resource?subjectId=$id&page=1&perPage=20"
+            } else {
+                "/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$id&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution=0&se=$season&epFrom=$episode&epTo=$episode&isVip=true"
+            }
+            val res = request("GET", resourcePath, null)
+            res.array("list").forEach { item ->
+                val rel = parseResourceItem(item)
+                if ((season != 0 || episode != 0) && (rel.season != season || rel.episode != episode)) return@forEach
+                if (rel.mirrors.isEmpty()) return@forEach
+                out += rel
+            }
+        }
+
+        val unique = out.filter { rel ->
+            val url = rel.directUrl ?: return@filter true
+            seen.add(url.substringBefore('?'))
+        }
+        return unique.sortedWith(compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes })
+    }
+
+    suspend fun subtitles(id: String, resourceId: String): List<Subtitle> {
+        return runCatching {
+            val payload = request(
+                "GET",
+                "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$id&resourceId=$resourceId",
+                null,
+            )
+            parseCaptions(payload)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseSearch(payload: JsonElement): List<CatalogItem> {
+        var subjects = payload.obj("data")?.array("results")?.firstOrNull()?.array("subjects").orEmpty()
+        if (subjects.isEmpty()) {
+            subjects = payload.array("results").firstOrNull()?.array("subjects").orEmpty()
+        }
+        if (subjects.isEmpty()) {
+            subjects = payload.obj("data")?.array("list").orEmpty().ifEmpty { payload.array("list") }
+        }
+        return subjects.mapNotNull { parseSubject(it) }
+    }
+
+    private fun parseSubject(s: JsonElement, backdrop: String? = null): CatalogItem? {
+        val id = s.str("subjectId") ?: s.str("id") ?: return null
+        val stype = s.int("subjectType") ?: s.int("stype") ?: 1
+        val poster = s.obj("cover")?.str("url") ?: s.str("coverUrl") ?: s.str("poster") ?: s.str("pic")
+        return CatalogItem(
+            id = MediaId(ProviderKind.MOVIEBOX, id),
+            title = s.str("title") ?: s.str("name") ?: "Unknown",
+            type = if (stype == 2) MediaType.SERIES else MediaType.MOVIE,
+            year = com.aliedu.app.moviyan.core.Text.year(s.str("releaseDate") ?: s.str("year")),
+            poster = poster,
+            backdrop = backdrop,
+            seasonCount = s.int("season"),
+            rating = (s.str("imdbRatingValue") ?: s.str("imdbRate") ?: s.str("rate"))
+                ?.takeIf { it.toDoubleOrNull()?.let { r -> r > 0 } == true }
+                ?: s.double("rating")?.takeIf { it > 0 }?.let { "%.1f".format(it) },
+        )
+    }
+
+    private fun parseDetails(subject: JsonElement, seasons: List<Season>): MediaDetails {
+        val id = subject.str("subjectId") ?: subject.str("id") ?: error("Missing id")
+        val stype = subject.int("subjectType") ?: subject.int("stype") ?: 1
+        val dubs = subject.array("dubs").mapNotNull { d ->
+            val sid = d.str("subjectId") ?: d.str("id") ?: return@mapNotNull null
+            val lang = d.str("lanName") ?: d.str("language") ?: d.str("lang") ?: "Unknown"
+            AudioTrack(sid, lang, d.str("title") ?: d.str("name") ?: lang)
+        }
+        return MediaDetails(
+            id = MediaId(ProviderKind.MOVIEBOX, id),
+            title = subject.str("title") ?: "Unknown",
+            type = if (stype == 2) MediaType.SERIES else MediaType.MOVIE,
+            year = com.aliedu.app.moviyan.core.Text.year(subject.str("releaseDate") ?: subject.str("year")),
+            description = subject.str("description") ?: subject.str("intro"),
+            tagline = subject.str("tagline"),
+            rating = subject.str("imdbRatingValue")?.takeIf { it.toDoubleOrNull()?.let { r -> r > 0 } == true }
+                ?: subject.double("rating")?.takeIf { it > 0 }?.let { "%.1f".format(it) },
+            director = subject.str("director"),
+            stars = subject.str("stars"),
+            prints = subject.str("prints"),
+            audios = subject.str("audios"),
+            poster = subject.obj("cover")?.str("url") ?: subject.str("coverUrl"),
+            duration = subject.long("duration")?.takeIf { it > 0 }?.let { "${it / 60}m" }
+                ?: subject.str("duration")?.takeIf { it.isNotBlank() && it != "0" && it != "0m" },
+            genres = subject.array("genre").ifEmpty { subject.array("genres") }
+                .mapNotNull { (it as? JsonPrimitive)?.content },
+            seasons = seasons,
+            dubs = dubs,
+        )
+    }
+
+    private fun parseResourceItem(item: JsonElement): Release {
+        val resourceId = item.str("resourceId") ?: item.str("id")
+        val link = item.str("resourceLink") ?: item.str("url")
+        val usable = link?.takeIf { it.startsWith("http") && !isPlaceholder(it) }
+        val mirrors = if (usable != null) {
+            listOf(SourceMirror(item.str("uploadBy") ?: item.str("source") ?: "Direct", usable))
+        } else emptyList()
+        return Release(
+            provider = ProviderKind.MOVIEBOX,
+            filename = item.str("fileName") ?: item.str("title") ?: "Unknown Release",
+            quality = item.str("resolution")?.let { if (it.endsWith("p")) it else "${it}p" }
+                ?: item.int("resolution")?.let { "${it}p" },
+            codec = item.str("codecName") ?: item.str("codec"),
+            language = item.str("language") ?: item.str("lanName"),
+            sizeBytes = item.long("size") ?: com.aliedu.app.moviyan.core.Text.parseSize(item.str("size")),
+            season = item.int("se"),
+            episode = item.int("ep"),
+            mirrors = mirrors,
+            resourceId = resourceId,
+        )
+    }
+
+    private fun parseDetectorReleases(details: JsonElement, season: Int, episode: Int): List<Release> {
+        val detectors = details.array("resourceDetectors")
+        val title = details.str("title").orEmpty()
+        val items = mutableListOf<JsonElement>()
+        detectors.forEach { d ->
+            val list = d.array("resolutionList")
+            if (list.isNotEmpty()) {
+                items += list
+                return@forEach
+            }
+            val url = d.str("downloadUrl") ?: return@forEach
+            val source = d.str("resourceLink").orEmpty()
+            val map = mutableMapOf<String, JsonElement>()
+            map["title"] = JsonPrimitive(title)
+            map["resourceLink"] = JsonPrimitive(url)
+            map["se"] = JsonPrimitive(0)
+            map["ep"] = JsonPrimitive(0)
+            listOf("firstSize" to "size", "codecName" to "codecName", "resourceId" to "resourceId", "uploadBy" to "uploadBy")
+                .forEach { (from, to) -> (d as? JsonObject)?.get(from)?.let { map[to] = it } }
+            com.aliedu.app.moviyan.core.Text.resolutionFromLink(source)?.let { map["resolution"] = JsonPrimitive(it) }
+            items += JsonObject(map)
+        }
+        return items.map { parseResourceItem(it) }
+            .filter { (it.season ?: 0) == season && (it.episode ?: 0) == episode }
+            .filter { it.directUrl != null }
+            .map { it.copy(mirrors = it.mirrors.map { m -> m.copy(direct = true, headers = listOf(Header("User-Agent", userAgent))) }) }
+    }
+
+    private fun parsePlayInfo(payload: JsonElement, season: Int, episode: Int): List<Release> {
+        val title = payload.str("title") ?: "MovieBox Stream"
+        val out = mutableListOf<Release>()
+        payload.array("streams").forEach { stream ->
+            val streamUrl = stream.str("url").orEmpty()
+            val signCookie = stream.str("signCookie").orEmpty()
+            val manifest = resolveDash(signCookie) ?: streamUrl.takeIf { it.startsWith("http") && !isPlaceholder(it) }
+                ?: return@forEach
+            val resolutions = (stream.str("resolutions") ?: payload.str("displayResolutions") ?: "1080,720,480")
+                .split(',').mapNotNull { it.trim().toIntOrNull() }.sortedDescending().distinct()
+                .ifEmpty { listOf(1080) }
+            val codec = stream.str("codecName") ?: stream.str("codec") ?: stream.str("format") ?: "MP4"
+            val size = stream.long("size")
+            val headers = buildList {
+                add(Header("Referer", "https://sportslive.wine"))
+                add(Header("User-Agent", userAgent))
+                if (signCookie.isNotBlank()) add(Header("Cookie", signCookie.trimEnd(';').split(';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("; ")))
+            }
+            resolutions.forEach { res ->
+                out.add(
+                    Release(
+                        provider = ProviderKind.MOVIEBOX,
+                        filename = if (season > 0 && episode > 0) "$title S%02dE%02d %dp $codec".format(season, episode, res)
+                        else "$title ${res}p $codec",
+                        quality = "${res}p",
+                        codec = codec,
+                        sizeBytes = size,
+                        season = season.takeIf { it > 0 },
+                        episode = episode.takeIf { it > 0 },
+                        mirrors = listOf(SourceMirror("${res}p $codec", manifest, headers, direct = true)),
+                        resourceId = stream.str("id"),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun parseCaptions(payload: JsonElement): List<Subtitle> {
+        val caps = payload.array("extCaptions").ifEmpty { payload.obj("data")?.array("extCaptions").orEmpty() }
+        val seen = mutableSetOf<String>()
+        return caps.mapNotNull { cap ->
+            val url = cap.str("url") ?: return@mapNotNull null
+            if (url.isBlank() || url.contains("aa348f2541d13ffe")) return@mapNotNull null
+            val size = cap.long("size") ?: cap.str("size")?.toLongOrNull() ?: 0
+            if (size in 1..50) return@mapNotNull null
+            val name = cap.str("lanName") ?: cap.str("lan") ?: "Unknown"
+            if (name.equals("in", true) && size <= 100) return@mapNotNull null
+            if (!seen.add(url)) return@mapNotNull null
+            Subtitle(name, url, name)
+        }
+    }
+
+    private fun resolveDash(signCookie: String): String? {
+        if (signCookie.isBlank()) return null
+        signCookie.split(';').forEach { part ->
+            val trimmed = part.trim()
+            val idx = trimmed.indexOf("urlprefix=")
+            if (idx >= 0) {
+                val token = trimmed.substring(idx + 10).split(':').first().trim()
+                val normalized = token.replace('-', '+').replace('_', '/')
+                decodeB64(normalized)?.let { bytes ->
+                    val url = String(bytes, Charsets.UTF_8)
+                    dashMpd(url)?.let { return it }
+                }
+            }
+            if (trimmed.startsWith("CloudFront-Policy=")) {
+                val raw = trimmed.removePrefix("CloudFront-Policy=")
+                val normalized = raw.replace('-', '+').replace('_', '=').replace('~', '/')
+                decodeB64(normalized)?.let { bytes ->
+                    runCatching {
+                        val json = Net.json.parseToJsonElement(String(bytes)) as JsonObject
+                        val resource = (json["Statement"] as? JsonArray)?.firstOrNull()
+                            ?.obj("Resource")?.let { (it as? JsonPrimitive)?.content }
+                        resource?.let { dashMpd(it) }
+                    }.getOrNull()?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeB64(input: String): ByteArray? = runCatching {
+        Base64.getDecoder().decode(input.padEnd((input.length + 3) / 4 * 4, '='))
+    }.getOrNull()
+
+    private fun dashMpd(raw: String): String? {
+        val base = raw.trimEnd('*').trimEnd('/')
+        return if (base.startsWith("http") && base.contains("/dash/")) "$base/index.mpd" else null
+    }
+
+    private fun isPlaceholder(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("1c7de0bd3393702d9191801f15f88f8d") ||
+            lower.contains("9a0461bc39da389663bf3dbb17091d3f") ||
+            lower.contains("b164fbfb4347792950bdfbfb563d39d9") ||
+            lower.contains("/notice.mp4") ||
+            (lower.contains("macdn.aoneroom.com") && lower.contains("/other/"))
+    }
+}
