@@ -1,0 +1,811 @@
+package com.aliedu.app.moviyan.ui.components
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.data.model.MediaType
+import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
+import com.aliedu.app.moviyan.ui.theme.border
+import com.aliedu.app.moviyan.ui.theme.hairline
+import com.aliedu.app.moviyan.ui.theme.onAccent
+
+/* ------------------------------------------------------------------ */
+/*  Interaction                                                        */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun Pressable(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.968f else 1f,
+        animationSpec = spring(stiffness = 700f, dampingRatio = 0.7f),
+        label = "press",
+    )
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+    ) { content() }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Lines & labels                                                     */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun Hairline(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.hairline) {
+    Box(modifier.fillMaxWidth().height(1.dp).background(color))
+}
+
+@Composable
+fun Eyebrow(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Text(
+        text.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun AccentDot(size: Dp = 6.dp, color: Color = LocalMoviyanPalette.current.accent) {
+    Box(Modifier.size(size).clip(CircleShape).background(color))
+}
+
+/* ------------------------------------------------------------------ */
+/*  Section header                                                     */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun SectionHead(
+    index: String? = null,
+    title: String,
+    meta: String? = null,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 16.dp, top = 22.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (index != null) {
+            Text(
+                index,
+                style = MaterialTheme.typography.labelSmall,
+                color = LocalMoviyanPalette.current.accent,
+                modifier = Modifier.padding(end = 10.dp, bottom = 3.dp),
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            if (meta != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (action != null && onAction != null) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    action,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    Icons.Rounded.ArrowForward,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Poster card                                                        */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun PosterCard(
+    item: CatalogItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 126.dp,
+    showTitle: Boolean = true,
+    fillWidth: Boolean = false,
+    compact: Boolean = false,
+) {
+    val shape = MaterialTheme.shapes.medium
+    Column(modifier = if (fillWidth) modifier.fillMaxWidth() else modifier.width(width)) {
+        Pressable(onClick = onClick) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.68f)
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.border, shape)
+            ) {
+                if (!item.poster.isNullOrBlank()) {
+                    AsyncImage(
+                        model = item.poster,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Movie,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+
+                // Soft bottom shade so badges always read.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.62f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = 0.62f),
+                            )
+                        )
+                )
+
+                if (item.type == MediaType.SERIES && !compact) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .padding(7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "SERIES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+
+                // Provider badge, mirroring the rating chip so the source of a
+                // title is readable straight from the poster.
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        item.id.provider.short,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            letterSpacing = 0.3.sp,
+                        ),
+                        color = Color.White,
+                    )
+                }
+
+                item.rating?.let { rating ->
+                    Row(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("★", style = MaterialTheme.typography.labelSmall, color = LocalMoviyanPalette.current.accent)
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            rating,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showTitle) {
+            Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
+            Text(
+                item.title,
+                style = if (compact) MaterialTheme.typography.labelLarge
+                else MaterialTheme.typography.titleSmall,
+                maxLines = if (compact) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.year != null && !compact) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    item.year,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Wide continue-watching card                                        */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun WideCard(
+    title: String,
+    subtitle: String?,
+    poster: String?,
+    progress: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 214.dp,
+    height: Dp = 120.dp,
+) {
+    val shape = MaterialTheme.shapes.large
+    Pressable(onClick = onClick, modifier = modifier.width(width)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(height)
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(1.dp, MaterialTheme.colorScheme.border, shape)
+        ) {
+            if (!poster.isNullOrBlank()) {
+                AsyncImage(
+                    model = poster,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.25f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.85f),
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.4f))
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Movie, null, tint = Color.White, modifier = Modifier.size(15.dp))
+            }
+            Column(Modifier.align(Alignment.BottomStart).padding(11.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 1,
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(Color.White.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(LocalMoviyanPalette.current.accent)
+                )
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Buttons                                                            */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun AccentButton(
+    text: String,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    loading: Boolean = false,
+) {
+    val palette = LocalMoviyanPalette.current
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = palette.accent,
+        contentColor = palette.onAccent,
+        modifier = modifier,
+    ) {
+        Pressable(onClick = onClick) {
+            Row(
+                Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.onAccent,
+                    )
+                } else if (icon != null) {
+                    Icon(icon, null, tint = palette.onAccent, modifier = Modifier.size(17.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.onAccent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun GhostButton(
+    text: String,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+) {
+    // `tint` exists for buttons that sit on artwork, where the theme's onSurface
+    // would disappear into the poster.
+    val ink = tint ?: MaterialTheme.colorScheme.onSurface
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Color.Transparent,
+        contentColor = ink,
+        border = BorderStroke(1.dp, tint?.copy(alpha = 0.38f) ?: MaterialTheme.colorScheme.border),
+        modifier = modifier,
+    ) {
+        Pressable(onClick = onClick) {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (icon != null) {
+                    Icon(icon, null, tint = ink, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(text, style = MaterialTheme.typography.labelLarge, color = ink)
+            }
+        }
+    }
+}
+
+@Composable
+fun CircleAction(
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    filled: Boolean = false,
+    tint: Color? = null,
+    iconSize: Dp = 18.dp,
+) {
+    val palette = LocalMoviyanPalette.current
+    Surface(
+        shape = CircleShape,
+        color = when {
+            filled -> palette.accent
+            else -> Color.Transparent
+        },
+        contentColor = if (filled) palette.onAccent else LocalContentColor.current,
+        border = if (filled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.border),
+        modifier = modifier,
+    ) {
+        Pressable(onClick = onClick, modifier = Modifier.size(size)) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    icon,
+                    null,
+                    tint = tint ?: if (filled) palette.onAccent else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Chips                                                              */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun MetaChip(
+    text: String,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+) {
+    val palette = LocalMoviyanPalette.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = if (accent) palette.accent.copy(alpha = 0.13f) else Color.Transparent,
+        contentColor = if (accent) palette.accent else LocalContentColor.current,
+        border = BorderStroke(
+            1.dp,
+            if (accent) palette.accent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.border,
+        ),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (accent) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+fun SelectChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalMoviyanPalette.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = if (selected) palette.accent else Color.Transparent,
+        contentColor = if (selected) palette.onAccent else LocalContentColor.current,
+        border = BorderStroke(
+            1.dp,
+            if (selected) Color.Transparent else MaterialTheme.colorScheme.border,
+        ),
+    ) {
+        Pressable(onClick = onClick) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) palette.onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            )
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  States                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Facebook-style placeholder block: a soft highlight sweeps left to right
+ * across the base tone instead of pulsing the whole shape.
+ */
+@Composable
+fun SkeletonBox(modifier: Modifier = Modifier, corner: Dp = 16.dp) {
+    val base = MaterialTheme.colorScheme.surfaceVariant
+    val sheen = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val x by transition.animateFloat(
+        initialValue = -420f,
+        targetValue = 1400f,
+        animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing)),
+        label = "shimmerX",
+    )
+    Box(
+        modifier
+            .clip(RoundedCornerShape(corner))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(base, sheen.compositeOver(base), base),
+                    start = Offset(x, 0f),
+                    end = Offset(x + 380f, 320f),
+                )
+            )
+    )
+}
+
+@Composable
+fun LoadingState(label: String = "Loading") {
+    val palette = LocalMoviyanPalette.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 26.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(16.dp),
+                color = palette.accent,
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(3) {
+                Column(Modifier.width(104.dp)) {
+                    SkeletonBox(Modifier.fillMaxWidth().aspectRatio(0.68f))
+                    Spacer(Modifier.height(8.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.85f).height(9.dp), corner = 4.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ErrorState(
+    message: String,
+    title: String = "Couldn't load this",
+    onRetry: (() -> Unit)? = null,
+) {
+    val palette = LocalMoviyanPalette.current
+    val offline = message == com.aliedu.app.moviyan.core.ErrorText.OFFLINE
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .padding(16.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (offline) Icons.Rounded.CloudOff else Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (offline) "You're offline" else title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (onRetry != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Try again",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRetry)
+                        .padding(vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyState(title: String, message: String, icon: ImageVector = Icons.Rounded.Movie) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 56.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(52.dp)
+                .clip(CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.border, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(5.dp))
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+fun Dot() {
+    Box(
+        Modifier
+            .size(3.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+    )
+}
+
+@Composable
+fun LabelValue(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+        Text(
+            label.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(84.dp).padding(top = 2.dp),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Convenience: full-width list padding used across screens. */
+val ScreenGutter = PaddingValues(horizontal = 20.dp)
+
+/**
+ * Pill segment control shared by Library and Downloads so the two tabs read
+ * as one product rather than two designs.
+ */
+@Composable
+fun Segmented(
+    options: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalMoviyanPalette.current
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .border(1.dp, MaterialTheme.colorScheme.border, RoundedCornerShape(14.dp))
+            .padding(4.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val isSelected = selected == index
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (isSelected) palette.accent else Color.Transparent)
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isSelected) palette.onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}

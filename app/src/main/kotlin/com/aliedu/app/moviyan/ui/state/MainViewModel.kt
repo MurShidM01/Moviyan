@@ -1,0 +1,459 @@
+package com.aliedu.app.moviyan.ui.state
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.aliedu.app.moviyan.BuildConfig
+import com.aliedu.app.moviyan.MoviyanApplication
+import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.core.Updates
+import com.aliedu.app.moviyan.data.prefs.HistoryEntry
+import com.aliedu.app.moviyan.data.repository.MediaRepository
+import com.aliedu.app.moviyan.data.prefs.Prefs
+import com.aliedu.app.moviyan.data.prefs.ResumeEntry
+import com.aliedu.app.moviyan.data.prefs.Store
+import com.aliedu.app.moviyan.data.download.DownloadItem
+import com.aliedu.app.moviyan.data.download.toDetails
+import com.aliedu.app.moviyan.data.download.toPlaybackSource
+import com.aliedu.app.moviyan.data.download.toRelease
+import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.data.model.HomeRow
+import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.MediaId
+import com.aliedu.app.moviyan.data.model.MediaType
+import com.aliedu.app.moviyan.data.model.PlaybackSource
+import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.ReleaseBundle
+import com.aliedu.app.moviyan.data.model.SearchBundle
+import com.aliedu.app.moviyan.data.provider.AddonConfig
+import com.aliedu.app.moviyan.data.provider.AddonRegistry
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface Loadable<out T> {
+    data object Idle : Loadable<Nothing>
+    data object Loading : Loadable<Nothing>
+    data class Ready<T>(val value: T) : Loadable<T>
+    data class Failed(val message: String) : Loadable<Nothing>
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val container = (app as MoviyanApplication).container
+    val repo: MediaRepository = container.repo
+    private val store: Store = container.store
+
+    val prefs: StateFlow<Prefs> = combine(
+        store.prefs,
+        container.library.favorites,
+        container.library.history,
+    ) { p, favorites, history ->
+        p.copy(favorites = favorites, history = history)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, Prefs())
+
+    val downloads: StateFlow<List<DownloadItem>> = container.downloads.items
+    val downloadStorage: StateFlow<Long> = container.downloads.usedBytes
+
+    /** Only changes when a download starts or stops, so the nav badge stays cheap. */
+    val activeDownloadCount: StateFlow<Int> = container.downloads.items
+        .map { list -> list.count { it.isActive } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    var home by mutableStateOf<Loadable<List<HomeRow>>>(Loadable.Idle)
+        private set
+    var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
+        private set
+    private var lastUpdateCheck = 0L
+    var searchQuery by mutableStateOf("")
+        private set
+    var recentSearches by mutableStateOf<List<String>>(emptyList())
+        private set
+    var search by mutableStateOf<Loadable<SearchBundle>>(Loadable.Idle)
+        private set
+    var details by mutableStateOf<Loadable<MediaDetails>>(Loadable.Idle)
+        private set
+    var releases by mutableStateOf<Loadable<ReleaseBundle>>(Loadable.Idle)
+        private set
+    var selectedSeason by mutableIntStateOf(1)
+        private set
+    var selectedEpisode by mutableIntStateOf(1)
+        private set
+    var playback by mutableStateOf<Pair<MediaDetails, Release>?>(null)
+        private set
+    var playbackSource by mutableStateOf<PlaybackSource?>(null)
+        private set
+    var resolvingRelease by mutableStateOf<Release?>(null)
+        private set
+    var resolveError by mutableStateOf<String?>(null)
+        private set
+    var downloadNotice by mutableStateOf<String?>(null)
+        private set
+    var searchProviders by mutableStateOf(
+        setOf(
+            ProviderKind.MOVIEBOX,
+            ProviderKind.FOURKHDHUB,
+            ProviderKind.DRAMACHI,
+            ProviderKind.CINEMETA,
+            ProviderKind.ADDONS,
+        )
+    )
+        private set
+
+    private var searchJob: Job? = null
+    private var detailsJob: Job? = null
+    private var releasesJob: Job? = null
+    private var lastHomeAttempt = 0L
+    private var lastDetailsId: MediaId? = null
+
+    init {
+        viewModelScope.launch {
+            prefs.collect { p ->
+                AddonRegistry.addons = p.addons
+            }
+        }
+        // Keep the search chips in step with the Sources switches in Settings.
+        viewModelScope.launch {
+            prefs.map { it.enabledProviders }
+                .distinctUntilChanged()
+                .collect { names ->
+                    val kinds = names.mapNotNull { runCatching { ProviderKind.valueOf(it) }.getOrNull() }
+                        .filterNot { it.needsBdix }
+                        .toSet()
+                    if (kinds.isNotEmpty()) searchProviders = kinds
+                }
+        }
+        viewModelScope.launch {
+            prefs.map { it.recentSearches }
+                .distinctUntilChanged()
+                .collect { recentSearches = it }
+        }
+    }
+
+    /** Providers the viewer has left switched on, minus intranet-only ones. */
+    fun activeKinds(): Set<ProviderKind> {
+        val kinds = prefs.value.enabledProviders
+            .mapNotNull { runCatching { ProviderKind.valueOf(it) }.getOrNull() }
+            .filterNot { it.needsBdix }
+            .toSet()
+        return kinds.ifEmpty {
+            setOf(ProviderKind.MOVIEBOX, ProviderKind.FOURKHDHUB, ProviderKind.CINEMETA)
+        }
+    }
+
+    fun loadHome(force: Boolean = false) {
+        if (!force && home is Loadable.Ready) return
+        if (!force && System.currentTimeMillis() - lastHomeAttempt < 30_000) return
+        lastHomeAttempt = System.currentTimeMillis()
+        viewModelScope.launch {
+            home = Loadable.Loading
+            runCatching { repo.home(activeKinds()) }
+                .onSuccess { rows ->
+                    home = if (rows.isEmpty()) Loadable.Failed(ErrorText.EMPTY) else Loadable.Ready(rows)
+                }
+                .onFailure { home = Loadable.Failed(ErrorText.of(it)) }
+        }
+    }
+
+    /** Applies the Preferred quality setting, falling back to the best available. */
+    fun bestRelease(bundle: ReleaseBundle): Release? {
+        val quality = prefs.value.preferredQuality
+        if (quality.isBlank() || quality == "auto") return bundle.releases.firstOrNull()
+        return bundle.releases.firstOrNull { it.quality?.equals(quality, true) == true }
+            ?: bundle.releases.firstOrNull()
+    }
+
+    fun updateQuery(query: String, immediate: Boolean = false) {
+        searchQuery = query
+        searchJob?.cancel()
+        if (query.trim().length < 2) {
+            search = Loadable.Idle
+            return
+        }
+        searchJob = viewModelScope.launch {
+            if (!immediate) delay(420)
+            search = Loadable.Loading
+            val bundle = repo.search(query.trim(), searchProviders)
+            search = if (bundle.items.isEmpty()) {
+                // When every provider fails we say why in plain words; a real
+                // "no matches" keeps the query in the message.
+                val failure = bundle.failures.firstOrNull()
+                Loadable.Failed(
+                    if (failure != null) ErrorText.of(failure.message) else "No results for \"$query\""
+                )
+            } else Loadable.Ready(bundle)
+        }
+    }
+
+    fun submitQuery() {
+        recordSearch(searchQuery)
+        updateQuery(searchQuery, immediate = true)
+    }
+
+    fun recordSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        viewModelScope.launch { store.addRecentSearch(clean) }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch { store.clearRecentSearches() }
+    }
+
+    fun toggleSearchProvider(kind: ProviderKind) {
+        searchProviders = if (kind in searchProviders) searchProviders - kind else searchProviders + kind
+        if (searchQuery.trim().length >= 2) updateQuery(searchQuery, immediate = true)
+    }
+
+    fun openDetails(id: MediaId) {
+        lastDetailsId = id
+        val current = (details as? Loadable.Ready)?.value
+        if (current?.id?.key == id.key) return
+        detailsJob?.cancel()
+        details = Loadable.Loading
+        releases = Loadable.Idle
+        detailsJob = viewModelScope.launch {
+            runCatching { repo.details(id) }
+                .onSuccess { d ->
+                    details = Loadable.Ready(d)
+                    val season = d.seasons.firstOrNull()?.number ?: 1
+                    val episode = d.seasons.firstOrNull()?.episodes?.firstOrNull()?.number ?: 1
+                    selectedSeason = season
+                    selectedEpisode = episode
+                    loadReleases(d, season, episode)
+                }
+                .onFailure { details = Loadable.Failed(ErrorText.of(it)) }
+        }
+    }
+
+    /** Re-opens the title that failed to load, for the retry button. */
+    fun retryDetails() {
+        lastDetailsId?.let { openDetails(it) }
+    }
+
+    fun selectEpisode(season: Int, episode: Int) {
+        selectedSeason = season
+        selectedEpisode = episode
+        val d = (details as? Loadable.Ready)?.value ?: return
+        loadReleases(d, season, episode)
+    }
+
+    fun loadReleases(d: MediaDetails, season: Int, episode: Int) {
+        releasesJob?.cancel()
+        releases = Loadable.Loading
+        releasesJob = viewModelScope.launch {
+            val bundle = repo.releases(d, season, episode, activeKinds())
+            releases = if (bundle.releases.isEmpty()) {
+                Loadable.Failed(
+                    bundle.failures.firstOrNull()?.let { ErrorText.of(it.message) } ?: ErrorText.NO_SOURCES
+                )
+            } else Loadable.Ready(bundle)
+        }
+    }
+
+    fun play(d: MediaDetails, release: Release) {
+        viewModelScope.launch {
+            resolvingRelease = release
+            resolveError = null
+            val source = runCatching { repo.resolve(release, d) }.getOrNull()
+            if (source == null) {
+                resolveError = "This source could not be resolved. Try another mirror."
+                resolvingRelease = null
+            } else {
+                playbackSource = source
+                playback = d to release
+                resolvingRelease = null
+            }
+        }
+    }
+
+    fun playNextEpisode(details: MediaDetails, season: Int, episode: Int) {
+        if (!details.isSeries) return
+        val all = details.seasons.sortedBy { it.number }
+        val seasonObj = all.firstOrNull { it.number == season } ?: return
+        val next = seasonObj.episodes.firstOrNull { it.number > episode }
+        val nextSeason = if (next == null) all.firstOrNull { it.number > season } else null
+        val targetSeason = next?.season ?: nextSeason?.number ?: return
+        val targetEpisode = next?.number ?: nextSeason?.episodes?.firstOrNull()?.number ?: return
+
+        viewModelScope.launch {
+            resolvingRelease = Release(provider = details.id.provider, filename = "next")
+            val bundle = repo.releases(details, targetSeason, targetEpisode, activeKinds())
+            val best = bestRelease(bundle)
+            if (best == null) {
+                resolveError = "No source for the next episode"
+                resolvingRelease = null
+                return@launch
+            }
+            selectedSeason = targetSeason
+            selectedEpisode = targetEpisode
+            val source = runCatching { repo.resolve(best, details) }.getOrNull()
+            if (source == null) {
+                resolveError = "Could not resolve the next episode"
+                resolvingRelease = null
+            } else {
+                playbackSource = source
+                playback = details to best
+                resolvingRelease = null
+            }
+        }
+    }
+
+    fun consumePlayback() {
+        playback = null
+        playbackSource = null
+    }
+
+    fun dismissResolveError() {
+        resolveError = null
+    }
+
+    fun addToHistory(d: MediaDetails, season: Int, episode: Int, position: Long, duration: Long) {
+        viewModelScope.launch {
+            container.library.recordHistory(HistoryEntry(d, season, episode, position, duration))
+        }
+    }
+
+    suspend fun resumePosition(key: String): ResumeEntry? = container.library.resumeFor(key)
+
+    fun toggleFavorite(item: CatalogItem) {
+        viewModelScope.launch { container.library.toggleFavorite(item) }
+    }
+
+    fun isFavorite(key: String): Boolean = prefs.value.favorites.any { it.id.key == key }
+
+    /**
+     * Quietly asks GitHub for the newest release while the splash is showing.
+     * Never blocks the UI: a failure just leaves the About card with a retry.
+     */
+    fun checkForUpdates(force: Boolean = false) {
+        if (updateState is UpdateState.Checking) return
+        if (!force && System.currentTimeMillis() - lastUpdateCheck < 6 * 60 * 60 * 1000L) return
+        viewModelScope.launch {
+            updateState = UpdateState.Checking
+            updateState = when (val check = Updates.latest()) {
+                is Updates.Check.Found -> {
+                    lastUpdateCheck = System.currentTimeMillis()
+                    val release = check.release
+                    if (Updates.codeOf(release.version) > BuildConfig.VERSION_CODE) {
+                        UpdateState.Available(release.version, release.url)
+                    } else {
+                        UpdateState.Current(release.version)
+                    }
+                }
+                Updates.Check.NoReleases -> UpdateState.NoReleases
+                Updates.Check.Failed -> UpdateState.Unavailable
+            }
+        }
+    }
+
+    fun setTheme(theme: String) = viewModelScope.launch { store.setTheme(theme) }
+    fun setAutoplay(enabled: Boolean) = viewModelScope.launch { store.setAutoplay(enabled) }
+    fun setSubtitleScale(scale: Float) = viewModelScope.launch { store.setSubtitleScale(scale) }
+    fun setPreferredQuality(quality: String) = viewModelScope.launch { store.setPreferredQuality(quality) }
+    fun clearHistory() = viewModelScope.launch {
+        container.library.clearHistory()
+        store.clearHistory()
+    }
+
+    fun setProviders(names: Set<String>) = viewModelScope.launch {
+        store.setProviders(names)
+    }
+
+    fun saveAddons(addons: List<AddonConfig>) = viewModelScope.launch { store.setAddons(addons) }
+
+    fun historyItems(): List<HistoryEntry> = prefs.value.history
+
+    /* --------------------------- downloads --------------------------- */
+
+    fun download(d: MediaDetails, release: Release) {
+        viewModelScope.launch {
+            downloadNotice = "Resolving source…"
+            val source = runCatching { repo.resolve(release, d) }.getOrNull()
+            if (source == null) {
+                downloadNotice = "This mirror could not be resolved"
+                clearNoticeLater()
+                return@launch
+            }
+            if (!container.downloads.isDirectFile(source.url)) {
+                downloadNotice = "This mirror streams only — pick a direct file"
+                clearNoticeLater()
+                return@launch
+            }
+            val ok = runCatching { container.downloads.enqueue(d, release, source) }.getOrDefault(false)
+            downloadNotice = if (ok) {
+                "Download started · ${release.quality ?: "HD"}"
+            } else {
+                "Could not start this download"
+            }
+            clearNoticeLater()
+        }
+    }
+
+    fun pauseDownload(id: String) = container.downloads.pause(id)
+
+    fun resumeDownload(id: String) = container.downloads.resume(id)
+
+    fun cancelDownload(id: String) = container.downloads.cancel(id)
+
+    fun deleteDownload(id: String) = container.downloads.removeCompleted(id)
+
+    fun retryDownload(id: String) = container.downloads.retry(id)
+
+    fun pauseAllDownloads() = container.downloads.pauseAll()
+
+    fun resumeAllDownloads() = container.downloads.resumeAll()
+
+    /** Drops completed rows whose file is no longer on disk. */
+    fun verifyDownloads() {
+        viewModelScope.launch { runCatching { container.downloads.verifyFiles() } }
+    }
+
+    fun dismissDownloadNotice() {
+        downloadNotice = null
+    }
+
+    fun playDownloaded(item: DownloadItem) {
+        val entity = item.entity
+        val path = entity.filePath
+        if (path.isNullOrBlank() || !java.io.File(path).exists()) {
+            // Moved or deleted behind our back: drop the stale row and say so
+            // rather than handing ExoPlayer a dead file:// path.
+            downloadNotice = "That file is no longer on this device"
+            deleteDownload(entity.id)
+            clearNoticeLater()
+            return
+        }
+        val details = entity.toDetails()
+        selectedSeason = entity.season
+        selectedEpisode = entity.episode
+        playbackSource = entity.toPlaybackSource()
+        playback = details to entity.toRelease()
+    }
+
+    private fun clearNoticeLater() {
+        viewModelScope.launch {
+            delay(4200)
+            downloadNotice = null
+        }
+    }
+
+    fun toCatalog(d: MediaDetails): CatalogItem = CatalogItem(
+        id = d.id,
+        title = d.title,
+        type = if (d.isSeries) MediaType.SERIES else MediaType.MOVIE,
+        year = d.year,
+        poster = d.poster,
+        rating = d.rating,
+    )
+}
