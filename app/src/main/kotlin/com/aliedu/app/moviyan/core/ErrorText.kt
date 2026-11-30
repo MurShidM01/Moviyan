@@ -46,7 +46,19 @@ object ErrorText {
     )
 
     /** Friendly copy for anything thrown while talking to a provider. */
-    fun of(error: Throwable?): String = of(error?.message)
+    fun of(error: Throwable?): String = when (error) {
+        // Types first: UnknownHostException often carries only a hostname as
+        // its message, which the keyword scan below would miss.
+        is java.net.UnknownHostException,
+        is java.net.ConnectException,
+        is java.net.NoRouteToHostException,
+        is java.net.PortUnreachableException -> OFFLINE
+
+        is java.net.SocketTimeoutException,
+        is java.util.concurrent.TimeoutException -> TIMEOUT
+
+        else -> of(error?.message)
+    }
 
     /** Friendly copy for a raw message or an HTTP status string. */
     fun of(raw: String?): String {
