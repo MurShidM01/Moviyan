@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the "Midnight" palette for dark mode. -->
+    <color name="splash_background">#060709</color>
+</resources>
