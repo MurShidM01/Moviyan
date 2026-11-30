@@ -1,0 +1,379 @@
+package com.aliedu.app.moviyan.core
+
+import android.content.Context
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.chromium.net.CronetEngine
+import org.chromium.net.CronetException
+import org.chromium.net.UrlRequest
+import org.chromium.net.UrlResponseInfo
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class HttpResult(
+    val code: Int,
+    val body: String,
+    val headers: Map<String, String>,
+) {
+    val isSuccessful: Boolean get() = code in 200..299
+    fun bodyOrThrow(): String {
+        if (!isSuccessful) error("HTTP $code")
+        return body
+    }
+}
+
+/**
+ * Cronet is used for all provider traffic because the MovieBox edge rejects
+ * non-Chromium TLS fingerprints with 404/407 responses.
+ */
+object CronetNet {
+    private const val TAG = "MoviyanNet"
+
+    private var engine: CronetEngine? = null
+    private val executor = Executors.newFixedThreadPool(4)
+
+    /** Shared executor for ExoPlayer's Cronet data source. */
+    val playbackExecutor: java.util.concurrent.Executor = Executors.newCachedThreadPool()
+
+    val cronetEngine: CronetEngine? get() = engine
+
+    fun init(context: Context) {
+        if (engine != null) return
+        engine = runCatching {
+            CronetEngine.Builder(context)
+                .enableHttp2(true)
+                .enableQuic(true)
+                .enableBrotli(true)
+                .setUserAgent(Net.BROWSER_UA)
+                .build()
+        }.onFailure {
+            android.util.Log.e(TAG, "Cronet init failed: ${it.message}")
+        }.getOrNull()
+    }
+
+    suspend fun fetch(
+        url: String,
+        method: String = "GET",
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        userAgent: String? = null,
+        timeoutMs: Long = 30_000,
+    ): HttpResult = withTimeout(timeoutMs) {
+        val cronet = engine ?: error("Cronet not initialised")
+        suspendCancellableCoroutine { cont ->
+            val completed = AtomicBoolean(false)
+            val output = ByteArrayOutputStream()
+            var status = 0
+            var responseHeaders: Map<String, String> = emptyMap()
+            val buffer = ByteBuffer.allocateDirect(64 * 1024)
+
+            val callback = object : UrlRequest.Callback() {
+                override fun onRedirectReceived(
+                    request: UrlRequest,
+                    info: UrlResponseInfo,
+                    newLocationUrl: String,
+                ) {
+                    request.followRedirect()
+                }
+
+                override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
+                    status = info.httpStatusCode
+                    responseHeaders = info.allHeaders.entries.associate { (k, v) ->
+                        k.lowercase() to v.joinToString(", ")
+                    }
+                    request.read(buffer)
+                }
+
+                override fun onReadCompleted(
+                    request: UrlRequest,
+                    info: UrlResponseInfo,
+                    byteBuffer: ByteBuffer,
+                ) {
+                    byteBuffer.flip()
+                    val chunk = ByteArray(byteBuffer.remaining())
+                    byteBuffer.get(chunk)
+                    output.write(chunk)
+                    byteBuffer.clear()
+                    request.read(byteBuffer)
+                }
+
+                override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
+                    if (completed.compareAndSet(false, true)) {
+                        cont.resume(HttpResult(status, output.toString("UTF-8"), responseHeaders))
+                    }
+                }
+
+                override fun onFailed(
+                    request: UrlRequest,
+                    info: UrlResponseInfo?,
+                    error: CronetException,
+                ) {
+                    if (completed.compareAndSet(false, true)) {
+                        cont.resumeWithException(error)
+                    }
+                }
+
+                override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
+                    // Cancellation is handled by the coroutine.
+                }
+            }
+
+            val builder = cronet.newUrlRequestBuilder(url, callback, executor)
+                .setHttpMethod(method)
+
+            val blocked = setOf("connection", "host", "content-length", "accept-encoding", "transfer-encoding")
+            headers.forEach { (name, value) ->
+                if (name.lowercase() !in blocked && value.isNotBlank()) {
+                    runCatching { builder.addHeader(name, value) }
+                }
+            }
+            if (!userAgent.isNullOrBlank()) {
+                runCatching { builder.addHeader("User-Agent", userAgent) }
+            }
+            if (body != null) {
+                builder.setUploadDataProvider(
+                    org.chromium.net.UploadDataProviders.create(body.toByteArray()),
+                    executor,
+                )
+            }
+
+            val request = builder.build()
+            cont.invokeOnCancellation { runCatching { request.cancel() } }
+            request.start()
+        }
+    }
+
+    /**
+     * Checks a media URL without downloading it: sends a one-byte ranged GET and
+     * cancels as soon as the headers arrive. Returns the HTTP status, or -1 when
+     * the host is unreachable.
+     */
+    suspend fun probe(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        userAgent: String? = null,
+        timeoutMs: Long = 12_000,
+    ): Int = withTimeoutOrNull(timeoutMs) {
+        val cronet = engine ?: return@withTimeoutOrNull -1
+        suspendCancellableCoroutine { cont ->
+            var settled = false
+
+            fun settle(code: Int) {
+                if (!settled) {
+                    settled = true
+                    cont.resume(code)
+                }
+            }
+
+            val callback = object : UrlRequest.Callback() {
+                override fun onRedirectReceived(
+                    request: UrlRequest,
+                    info: UrlResponseInfo,
+                    newLocationUrl: String,
+                ) {
+                    request.followRedirect()
+                }
+
+                override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
+                    settle(info.httpStatusCode)
+                    request.cancel()
+                }
+
+                override fun onReadCompleted(
+                    request: UrlRequest,
+                    info: UrlResponseInfo,
+                    byteBuffer: ByteBuffer,
+                ) {
+                    // The request is cancelled before any body is consumed.
+                }
+
+                override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
+                    settle(info.httpStatusCode)
+                }
+
+                override fun onFailed(
+                    request: UrlRequest,
+                    info: UrlResponseInfo?,
+                    error: CronetException,
+                ) {
+                    if (!settled) {
+                        settled = true
+                        cont.resumeWithException(error)
+                    }
+                }
+
+                override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
+                    settle(-1)
+                }
+            }
+
+            val builder = cronet.newUrlRequestBuilder(url, callback, executor)
+                .setHttpMethod("GET")
+            val blocked = setOf("connection", "host", "content-length", "accept-encoding", "transfer-encoding")
+            headers.forEach { (name, value) ->
+                if (name.lowercase() !in blocked && value.isNotBlank()) {
+                    runCatching { builder.addHeader(name, value) }
+                }
+            }
+            runCatching { builder.addHeader("Range", "bytes=0-0") }
+            if (!userAgent.isNullOrBlank()) runCatching { builder.addHeader("User-Agent", userAgent) }
+
+            val request = builder.build()
+            cont.invokeOnCancellation { runCatching { request.cancel() } }
+            request.start()
+        }
+    } ?: -1
+
+    /**
+     * Streams [url] straight into [target], appending from [startOffset] so a
+     * paused download continues at the exact byte. Runs on Cronet because the
+     * media CDNs reject OkHttp's TLS fingerprint with 429/404.
+     */
+    suspend fun downloadTo(
+        url: String,
+        target: File,
+        startOffset: Long,
+        headers: Map<String, String> = emptyMap(),
+        userAgent: String? = null,
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+    ): Long = suspendCancellableCoroutine<Long> { cont ->
+        val cronet = engine
+        if (cronet == null) {
+            cont.resumeWithException(IOException("Network engine not ready"))
+            return@suspendCancellableCoroutine
+        }
+
+        val raf = RandomAccessFile(target, "rw")
+        var written = startOffset
+        var total = 0L
+        val buffer = ByteBuffer.allocateDirect(160 * 1024)
+        val done = AtomicBoolean(false)
+
+        fun fail(error: Throwable) {
+            if (done.compareAndSet(false, true)) {
+                runCatching { raf.close() }
+                cont.resumeWithException(error)
+            }
+        }
+
+        fun succeed() {
+            if (done.compareAndSet(false, true)) {
+                runCatching { raf.close() }
+                cont.resume(written)
+            }
+        }
+
+        val callback = object : UrlRequest.Callback() {
+            override fun onRedirectReceived(
+                req: UrlRequest,
+                info: UrlResponseInfo,
+                newLocationUrl: String,
+            ) {
+                req.followRedirect()
+            }
+
+            override fun onResponseStarted(req: UrlRequest, info: UrlResponseInfo) {
+                val code = info.httpStatusCode
+                if (code !in 200..299) {
+                    req.cancel()
+                    fail(HttpStatusException(code))
+                    return
+                }
+                total = when {
+                    code == 206 -> headerOf(info, "content-range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull() ?: 0L
+                    else -> headerOf(info, "content-length")?.trim()?.toLongOrNull() ?: 0L
+                }
+                try {
+                    if (code != 206 && startOffset > 0) {
+                        // Server ignored our Range header, so the body starts at 0.
+                        raf.setLength(0)
+                        raf.seek(0)
+                        written = 0
+                    } else {
+                        raf.seek(startOffset)
+                    }
+                } catch (t: Throwable) {
+                    req.cancel()
+                    fail(t)
+                    return
+                }
+                onProgress(written, total)
+                req.read(buffer)
+            }
+
+            override fun onReadCompleted(
+                req: UrlRequest,
+                info: UrlResponseInfo,
+                byteBuffer: ByteBuffer,
+            ) {
+                byteBuffer.flip()
+                try {
+                    if (byteBuffer.hasRemaining()) {
+                        val chunk = ByteArray(byteBuffer.remaining())
+                        byteBuffer.get(chunk)
+                        raf.write(chunk)
+                        written += chunk.size
+                    }
+                    byteBuffer.clear()
+                } catch (t: Throwable) {
+                    req.cancel()
+                    fail(t)
+                    return
+                }
+                onProgress(written, total)
+                req.read(byteBuffer)
+            }
+
+            override fun onSucceeded(req: UrlRequest, info: UrlResponseInfo) {
+                if (total > 0 && written < total) {
+                    fail(IOException("Connection closed early ($written/$total)"))
+                } else {
+                    succeed()
+                }
+            }
+
+            override fun onFailed(req: UrlRequest, info: UrlResponseInfo?, error: CronetException) {
+                fail(error)
+            }
+
+            override fun onCanceled(req: UrlRequest, info: UrlResponseInfo?) {
+                // The coroutine is already cancelled, but the file handle still
+                // has to be released.
+                if (done.compareAndSet(false, true)) runCatching { raf.close() }
+            }
+        }
+
+        val builder = cronet.newUrlRequestBuilder(url, callback, executor)
+            .setHttpMethod("GET")
+        val blocked = setOf("connection", "host", "content-length", "accept-encoding", "transfer-encoding")
+        headers.forEach { (name, value) ->
+            if (name.lowercase() !in blocked && value.isNotBlank()) {
+                runCatching { builder.addHeader(name, value) }
+            }
+        }
+        // Only set a UA when asked: several media CDNs treat a browser UA as a
+        // hotlink attempt and answer 428/429.
+        if (userAgent != null) runCatching { builder.addHeader("User-Agent", userAgent) }
+
+        val built = builder.build()
+        cont.invokeOnCancellation { runCatching { built.cancel() } }
+        built.start()
+    }
+
+    private fun headerOf(info: UrlResponseInfo, name: String): String? =
+        info.allHeaders.entries.firstOrNull { it.key.equals(name, true) }?.value?.firstOrNull()
+}
+
+/** Carries the HTTP status so callers can retry 429/503 instead of failing hard. */
+class HttpStatusException(val code: Int) : IOException("HTTP $code")

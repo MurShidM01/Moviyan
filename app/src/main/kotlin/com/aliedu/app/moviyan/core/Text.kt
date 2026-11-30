@@ -1,0 +1,115 @@
+package com.aliedu.app.moviyan.core
+
+object Text {
+    private val YEAR = Regex("(19|20)\\d{2}")
+
+    fun year(raw: String?): String? =
+        raw?.let { YEAR.find(it)?.value }
+
+    fun stripEmojis(input: String): String {
+        val sb = StringBuilder()
+        var i = 0
+        while (i < input.length) {
+            val cp = input.codePointAt(i)
+            val remove = (cp in 0x1F000..0x1FAFF) || (cp in 0x2600..0x27BF) ||
+                (cp in 0x2300..0x23FF) || (cp in 0x2B00..0x2BFF) ||
+                cp == 0xFE0F || cp == 0x200D
+            if (!remove) sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
+        return sb.toString()
+    }
+
+    fun clean(raw: String?): String {
+        if (raw == null) return ""
+        return stripEmojis(raw).replace(Regex("\\s+"), " ").trim()
+    }
+
+    fun parseSize(text: String?): Long? {
+        if (text == null) return null
+        val match = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*(TB|TIB|GB|GIB|MB|MIB|KB|KIB)", RegexOption.IGNORE_CASE)
+            .find(text) ?: return null
+        val value = match.groupValues[1].toDoubleOrNull() ?: return null
+        return when (match.groupValues[2].uppercase()) {
+            "TB", "TIB" -> (value * 1_099_511_627_776.0).toLong()
+            "GB", "GIB" -> (value * 1_073_741_824.0).toLong()
+            "MB", "MIB" -> (value * 1_048_576.0).toLong()
+            "KB", "KIB" -> (value * 1024.0).toLong()
+            else -> null
+        }
+    }
+
+    fun quality(text: String?): String? {
+        val lower = text?.lowercase() ?: return null
+        return when {
+            lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd") -> "2160p"
+            lower.contains("1080p") -> "1080p"
+            lower.contains("720p") -> "720p"
+            lower.contains("480p") -> "480p"
+            lower.contains("360p") -> "360p"
+            else -> null
+        }
+    }
+
+    fun codec(text: String?): String? {
+        val lower = text?.lowercase() ?: return null
+        return when {
+            lower.contains("x265") || lower.contains("hevc") || lower.contains("h.265") -> "HEVC"
+            lower.contains("x264") || lower.contains("h.264") || lower.contains("avc") -> "H.264"
+            lower.contains("av1") -> "AV1"
+            else -> null
+        }
+    }
+
+    fun language(text: String?): String? {
+        val lower = text?.lowercase() ?: return null
+        return when {
+            lower.contains("hindi") -> "Hindi"
+            lower.contains("bengali") || lower.contains("bangla") -> "Bengali"
+            lower.contains("tamil") -> "Tamil"
+            lower.contains("telugu") -> "Telugu"
+            lower.contains("malayalam") -> "Malayalam"
+            lower.contains("korean") -> "Korean"
+            lower.contains("japanese") -> "Japanese"
+            lower.contains("dual") -> "Dual Audio"
+            lower.contains("multi") -> "Multi Audio"
+            lower.contains("english") -> "English"
+            else -> null
+        }
+    }
+
+    fun seasonEpisode(text: String?): Pair<Int, Int>? {
+        if (text == null) return null
+        Regex("S(\\d{1,2})\\s*[.\\-_ ]?\\s*E(\\d{1,3})", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                return m.groupValues[1].toIntOrNull()?.let { s ->
+                    m.groupValues[2].toIntOrNull()?.let { e -> s to e }
+                }
+            }
+        Regex("Season\\s*(\\d{1,2}).*?Episode\\s*(\\d{1,3})", RegexOption.IGNORE_CASE)
+            .find(text)?.let { m ->
+                return m.groupValues[1].toIntOrNull()?.let { s ->
+                    m.groupValues[2].toIntOrNull()?.let { e -> s to e }
+                }
+            }
+        return null
+    }
+
+    fun episodeNumber(text: String?): Int? {
+        if (text == null) return null
+        seasonEpisode(text)?.let { return it.second }
+        Regex("(?:^|[^0-9])E(?:P|pisode)?\\s*[._-]?(\\d{1,3})", RegexOption.IGNORE_CASE)
+            .find(text)?.let { return it.groupValues[1].toIntOrNull() }
+        return null
+    }
+
+    fun resolutionFromLink(link: String): String? {
+        val match = Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE).find(link) ?: return null
+        return match.groupValues[1] + "p"
+    }
+
+    fun cleanTitle(raw: String): String =
+        raw.replace(Regex("\\s*[\\[(].*?[\\])]\\s*"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+}
