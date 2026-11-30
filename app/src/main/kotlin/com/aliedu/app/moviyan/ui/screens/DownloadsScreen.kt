@@ -1,0 +1,435 @@
+package com.aliedu.app.moviyan.ui.screens
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.aliedu.app.moviyan.data.download.DownloadItem
+import com.aliedu.app.moviyan.ui.state.MainViewModel
+import com.aliedu.app.moviyan.ui.components.EmptyState
+import com.aliedu.app.moviyan.ui.components.Eyebrow
+import com.aliedu.app.moviyan.ui.components.Pressable
+import com.aliedu.app.moviyan.ui.components.Segmented
+import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
+import com.aliedu.app.moviyan.ui.theme.border
+import com.aliedu.app.moviyan.ui.theme.onAccent
+import java.util.Locale
+
+@Composable
+fun DownloadsScreen(vm: MainViewModel) {
+    val palette = LocalMoviyanPalette.current
+    val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val storage by vm.downloadStorage.collectAsStateWithLifecycle()
+    var filter by remember { mutableIntStateOf(0) }
+
+    val active = downloads.count { it.isActive || it.isPaused || it.isFailed }
+    val done = downloads.count { it.isComplete }
+
+    val visible = when (filter) {
+        1 -> downloads.filter { it.isActive || it.isPaused || it.isFailed }
+        2 -> downloads.filter { it.isComplete }
+        else -> downloads
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 140.dp),
+    ) {
+        item {
+            Eyebrow("Downloads", color = palette.accent)
+            Spacer(Modifier.height(8.dp))
+            Text("Saved for\noffline.", style = MaterialTheme.typography.displaySmall)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                buildString {
+                    append("Pause, resume and play without a connection.")
+                    if (downloads.isNotEmpty()) {
+                        append("\n")
+                        append(formatBytes(storage))
+                        append(" saved on this device")
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+
+        item {
+            Segmented(
+                options = listOf(
+                    "All",
+                    if (active > 0) "Active $active" else "Active",
+                    if (done > 0) "Done $done" else "Done",
+                ),
+                selected = filter,
+                onSelect = { filter = it },
+            )
+            val paused = downloads.count { it.isPaused || it.isFailed }
+            if (active > 0 || paused > 0) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (active > 0) {
+                        Text(
+                            "Pause all",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { vm.pauseAllDownloads() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (active > 0 && paused > 0) Spacer(Modifier.width(10.dp))
+                    if (paused > 0) {
+                        Text(
+                            "Resume all",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { vm.resumeAllDownloads() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+
+        if (visible.isEmpty()) {
+            item {
+                EmptyState(
+                    if (downloads.isEmpty()) "Nothing downloaded yet" else "Nothing here",
+                    if (downloads.isEmpty()) {
+                        "Open a title, tap the download icon on any source and it lands here ready to watch offline."
+                    } else {
+                        "Try another filter to see your other downloads."
+                    },
+                    Icons.Rounded.Download,
+                )
+            }
+        } else {
+            items(visible, key = { it.entity.id }) { item ->
+                DownloadRow(
+                    item = item,
+                    onPause = { vm.pauseDownload(item.entity.id) },
+                    onResume = { vm.resumeDownload(item.entity.id) },
+                    onRetry = { vm.retryDownload(item.entity.id) },
+                    onCancel = { vm.cancelDownload(item.entity.id) },
+                    onDelete = { vm.deleteDownload(item.entity.id) },
+                    onPlay = { vm.playDownloaded(item) },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun DownloadRow(
+    item: DownloadItem,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    onPlay: () -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    val e = item.entity
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+            .border(1.dp, MaterialTheme.colorScheme.border, shape)
+            .padding(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Box(
+                Modifier
+                    .size(width = 48.dp, height = 68.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                if (!e.poster.isNullOrBlank()) {
+                    AsyncImage(
+                        model = e.poster,
+                        contentDescription = e.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (item.isComplete) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .size(17.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Check,
+                            null,
+                            tint = palette.onAccent,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    e.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    buildString {
+                        if (e.season > 0) append("S${e.season}E${e.episode} · ")
+                        e.quality?.let { append("$it · ") }
+                        append(formatBytes(item.liveTotal.takeIf { it > 0 } ?: e.totalBytes))
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(7.dp))
+
+                when {
+                    item.isActive -> {
+                        ProgressBar(item.progress)
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${(item.progress * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                            )
+                            if (item.speed > 0) {
+                                Text(
+                                    " · ${formatSpeed(item.speed)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            item.etaSeconds?.let {
+                                Text(
+                                    " · ${formatEta(it)} left",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    item.isPaused -> {
+                        ProgressBar(item.progress)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Paused · ${(item.progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    item.isFailed -> {
+                        Text(
+                            e.error ?: "Download failed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    item.isComplete -> {
+                        Text(
+                            "Ready to play offline",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(9.dp))
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                item.isActive -> {
+                    RowAction(Icons.Rounded.Pause, "Pause", Modifier.weight(1f), onPause)
+                    RowAction(Icons.Rounded.Close, "Cancel", Modifier.weight(1f), onCancel, danger = true)
+                }
+                item.isPaused -> {
+                    RowAction(Icons.Rounded.PlayArrow, "Resume", Modifier.weight(1f), onResume, accent = true)
+                    RowAction(Icons.Rounded.Close, "Cancel", Modifier.weight(1f), onCancel, danger = true)
+                }
+                item.isFailed -> {
+                    RowAction(Icons.Rounded.Refresh, "Retry", Modifier.weight(1f), onRetry, accent = true)
+                    RowAction(Icons.Rounded.Close, "Remove", Modifier.weight(1f), onCancel, danger = true)
+                }
+                item.isComplete -> {
+                    RowAction(Icons.Rounded.PlayArrow, "Play offline", Modifier.weight(1.5f), onPlay, accent = true)
+                    RowAction(Icons.Rounded.DeleteOutline, "Delete", Modifier.weight(1f), onDelete, danger = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgressBar(progress: Float) {
+    val palette = LocalMoviyanPalette.current
+    val width by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(420),
+        label = "downloadProgress",
+    )
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(width)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(palette.accent)
+        )
+    }
+}
+
+@Composable
+private fun RowAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    accent: Boolean = false,
+    danger: Boolean = false,
+) {
+    val palette = LocalMoviyanPalette.current
+    val tint = when {
+        accent -> palette.onAccent
+        danger -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Pressable(onClick = onClick, modifier = modifier) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    when {
+                        accent -> palette.accent
+                        danger -> MaterialTheme.colorScheme.error.copy(alpha = 0.07f)
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+                )
+                .border(
+                    1.dp,
+                    if (accent) Color.Transparent else MaterialTheme.colorScheme.border,
+                    RoundedCornerShape(10.dp),
+                )
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0) return "0 MB"
+    val gb = bytes / 1_073_741_824.0
+    if (gb >= 1.0) return String.format(Locale.US, "%.2f GB", gb)
+    val mb = bytes / 1_048_576.0
+    if (mb >= 1.0) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+}
+
+private fun formatSpeed(bytesPerSecond: Long): String {
+    val mb = bytesPerSecond / 1_048_576.0
+    return if (mb >= 1.0) String.format(Locale.US, "%.1f MB/s", mb)
+    else String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1024.0)
+}
+
+private fun formatEta(seconds: Long): String {
+    if (seconds <= 0) return "0s"
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return when {
+        h > 0 -> "${h}h ${m}m"
+        m > 0 -> "${m}m ${s}s"
+        else -> "${s}s"
+    }
+}
