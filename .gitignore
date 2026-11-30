@@ -1,0 +1,33 @@
+# Built application files
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+.gradle/
+.kotlin/
+build/
+local.properties
+proguard/
+*.log
+.navigation/
+captures/
+*.iml
+.idea/
+*.jks
+*.keystore
+.externalNativeBuild
+.cxx/
+google-services.json
+vcs.xml
+
+# Kotlin Multiplatform / Amper / iOS / Web
+.amper/
+kotlin-js-store/
+iosApp/Pods/
+iosApp/*.xcworkspace
+iosApp/module.xcodeproj/xcuserdata/
+iosApp/iosApp.xcodeproj/xcuserdata/
