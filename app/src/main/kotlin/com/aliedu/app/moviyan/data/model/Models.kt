@@ -10,7 +10,8 @@ enum class ProviderKind(val label: String, val short: String) {
     CINEMETA("Cinemeta", "Cine"),
     CIRCLEFT("CircleFTP", "CircleFTP"),
     DHAKAFLIX("DhakaFlix", "DhakaFlix"),
-    ADDONS("Addons", "Addons");
+    ADDONS("Addons", "Addons"),
+    LOCAL("On this device", "Local");
 
     val needsBdix: Boolean get() = this == CIRCLEFT || this == DHAKAFLIX
 }

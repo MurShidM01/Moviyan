@@ -20,6 +20,8 @@ import com.aliedu.app.moviyan.data.download.DownloadItem
 import com.aliedu.app.moviyan.data.download.toDetails
 import com.aliedu.app.moviyan.data.download.toPlaybackSource
 import com.aliedu.app.moviyan.data.download.toRelease
+import com.aliedu.app.moviyan.data.local.LocalVideo
+import com.aliedu.app.moviyan.data.local.LocalVideos
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.HomeRow
 import com.aliedu.app.moviyan.data.model.MediaDetails
@@ -92,6 +94,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var playback by mutableStateOf<Pair<MediaDetails, Release>?>(null)
         private set
     var playbackSource by mutableStateOf<PlaybackSource?>(null)
+        private set
+    /** Every release for the title being played, used by the in-player quality picker. */
+    var playbackReleases by mutableStateOf<List<Release>>(emptyList())
+        private set
+    var localVideos by mutableStateOf<Loadable<List<LocalVideo>>>(Loadable.Idle)
+        private set
+    var localRefreshing by mutableStateOf(false)
         private set
     var resolvingRelease by mutableStateOf<Release?>(null)
         private set
@@ -262,6 +271,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun play(d: MediaDetails, release: Release) {
+        val bundle = (releases as? Loadable.Ready)?.value?.releases.orEmpty()
+        playbackReleases = bundle.ifEmpty { listOf(release) }
         viewModelScope.launch {
             resolvingRelease = release
             resolveError = null
@@ -297,6 +308,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             selectedSeason = targetSeason
             selectedEpisode = targetEpisode
+            playbackReleases = bundle.releases.ifEmpty { listOf(best) }
             val source = runCatching { repo.resolve(best, details) }.getOrNull()
             if (source == null) {
                 resolveError = "Could not resolve the next episode"
@@ -312,6 +324,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun consumePlayback() {
         playback = null
         playbackSource = null
+        playbackReleases = emptyList()
+    }
+
+    /* ------------------------- local videos ------------------------- */
+
+    fun loadLocalVideos(force: Boolean = false) {
+        if (localVideos is Loadable.Loading) return
+        if (!force && localVideos is Loadable.Ready) return
+        viewModelScope.launch {
+            localVideos = Loadable.Loading
+            localVideos = runCatching { LocalVideos.query(getApplication()) }
+                .fold(
+                    onSuccess = { Loadable.Ready(it) },
+                    onFailure = { Loadable.Failed(ErrorText.of(it)) },
+                )
+        }
+    }
+
+    /** Re-scans after the app returns to the foreground, if Local was opened before. */
+    fun refreshLocalVideos() {
+        if (localVideos is Loadable.Ready) rescanLocalVideos()
+    }
+
+    /** Pull-to-refresh: keeps the current list on screen while the scan runs. */
+    fun rescanLocalVideos() {
+        if (localRefreshing) return
+        viewModelScope.launch {
+            localRefreshing = true
+            runCatching { LocalVideos.query(getApplication()) }
+                .onSuccess { localVideos = Loadable.Ready(it) }
+                .onFailure { localVideos = Loadable.Failed(ErrorText.of(it)) }
+            localRefreshing = false
+        }
+    }
+
+    fun playLocal(video: LocalVideo) {
+        val release = video.release()
+        playbackReleases = listOf(release)
+        playbackSource = video.source()
+        playback = video.details() to release
+    }
+
+    /** Replays a local file straight from History without touching the providers. */
+    fun playLocalFromHistory(entry: HistoryEntry) {
+        val release = Release(
+            provider = ProviderKind.LOCAL,
+            filename = entry.details.title,
+        )
+        playbackReleases = listOf(release)
+        playbackSource = PlaybackSource(url = entry.details.id.value, label = "On this device")
+        playback = entry.details to release
     }
 
     fun dismissResolveError() {
@@ -437,8 +500,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val details = entity.toDetails()
         selectedSeason = entity.season
         selectedEpisode = entity.episode
+        val release = entity.toRelease()
+        playbackReleases = listOf(release)
         playbackSource = entity.toPlaybackSource()
-        playback = details to entity.toRelease()
+        playback = details to release
     }
 
     private fun clearNoticeLater() {

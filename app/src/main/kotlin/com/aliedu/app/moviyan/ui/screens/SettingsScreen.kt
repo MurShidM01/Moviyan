@@ -143,7 +143,7 @@ fun SettingsScreen(vm: MainViewModel) {
         item { SectionLabel("Sources") }
         item {
             CardBlock {
-                ProviderKind.entries.forEachIndexed { index, kind ->
+                ProviderKind.entries.filterNot { it == ProviderKind.LOCAL }.forEachIndexed { index, kind ->
                     val enabled = kind.name in prefs.enabledProviders
                     if (index > 0) Hairline(Modifier.padding(horizontal = 2.dp))
                     Row(
@@ -170,6 +170,7 @@ fun SettingsScreen(vm: MainViewModel) {
                                     ProviderKind.ADDONS -> "Stremio addon ecosystem"
                                     ProviderKind.CIRCLEFT -> "BDIX intranet only"
                                     ProviderKind.DHAKAFLIX -> "BDIX intranet only"
+                                    ProviderKind.LOCAL -> "Videos stored on this device"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

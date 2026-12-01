@@ -145,7 +145,7 @@ fun SearchScreen(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            items(ProviderKind.entries.filter { it != ProviderKind.CIRCLEFT && it != ProviderKind.DHAKAFLIX }) { kind ->
+            items(ProviderKind.entries.filter { it != ProviderKind.CIRCLEFT && it != ProviderKind.DHAKAFLIX && it != ProviderKind.LOCAL }) { kind ->
                 SelectChip(
                     text = kind.short,
                     selected = kind in vm.searchProviders,
