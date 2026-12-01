@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,7 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +68,8 @@ fun DownloadsScreen(vm: MainViewModel) {
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val storage by vm.downloadStorage.collectAsStateWithLifecycle()
     var filter by remember { mutableIntStateOf(0) }
+    val swipeThreshold = with(LocalDensity.current) { 56.dp.toPx() }
+    var swipeTotal by remember { mutableFloatStateOf(0f) }
 
     val active = downloads.count { it.isActive || it.isPaused || it.isFailed }
     val done = downloads.count { it.isComplete }
@@ -77,7 +83,20 @@ fun DownloadsScreen(vm: MainViewModel) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .pointerInput(filter) {
+                detectHorizontalDragGestures(
+                    onDragStart = { swipeTotal = 0f },
+                    onDragCancel = { swipeTotal = 0f },
+                    onDragEnd = {
+                        when {
+                            swipeTotal <= -swipeThreshold && filter < 2 -> filter += 1
+                            swipeTotal >= swipeThreshold && filter > 0 -> filter -= 1
+                        }
+                        swipeTotal = 0f
+                    },
+                ) { _, amount -> swipeTotal += amount }
+            },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 140.dp),
     ) {
         item {
@@ -102,12 +121,13 @@ fun DownloadsScreen(vm: MainViewModel) {
 
         item {
             Segmented(
-                options = listOf(
-                    "All",
-                    if (active > 0) "Active $active" else "Active",
-                    if (done > 0) "Done $done" else "Done",
-                ),
+                options = listOf("All", "Active", "Done"),
                 selected = filter,
+                badges = listOf(
+                    downloads.size.takeIf { it > 0 },
+                    active.takeIf { it > 0 },
+                    done.takeIf { it > 0 },
+                ),
                 onSelect = { filter = it },
             )
             val paused = downloads.count { it.isPaused || it.isFailed }

@@ -1,8 +1,15 @@
 package com.aliedu.app.moviyan.ui.screens
 
+import android.net.Uri
+import android.os.Build
+import android.util.Size
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,127 +24,494 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.aliedu.app.moviyan.data.prefs.HistoryEntry
+import com.aliedu.app.moviyan.data.local.LocalVideo
+import com.aliedu.app.moviyan.data.local.LocalVideos
 import com.aliedu.app.moviyan.data.model.CatalogItem
-import com.aliedu.app.moviyan.ui.state.MainViewModel
+import com.aliedu.app.moviyan.data.model.formatSize
+import com.aliedu.app.moviyan.data.prefs.HistoryEntry
 import com.aliedu.app.moviyan.ui.components.EmptyState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.PosterCard
 import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.SectionHead
 import com.aliedu.app.moviyan.ui.components.Segmented
+import com.aliedu.app.moviyan.ui.state.Loadable
+import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     vm: MainViewModel,
     onOpen: (CatalogItem) -> Unit,
     onHistory: (HistoryEntry) -> Unit,
+    onPlayLocal: (LocalVideo) -> Unit,
 ) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableIntStateOf(0) }
     val palette = LocalMoviyanPalette.current
+    val context = LocalContext.current
+    val swipeThreshold = with(LocalDensity.current) { 56.dp.toPx() }
+    var swipeTotal by remember { mutableFloatStateOf(0f) }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(6.dp))
-            Eyebrow("Library", color = palette.accent)
-            Spacer(Modifier.height(8.dp))
-            Text("Your shelf.", style = MaterialTheme.typography.displaySmall)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "${prefs.favorites.size} saved · ${prefs.history.size} watched",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(14.dp))
-        }
+    var hasVideoAccess by remember { mutableStateOf(LocalVideos.hasPermission(context)) }
+    var askedOnce by remember { mutableStateOf(false) }
 
-        Segmented(
-            options = listOf("Watchlist", "History"),
-            selected = tab,
-            onSelect = { tab = it },
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasVideoAccess = LocalVideos.hasPermission(context)
+        if (hasVideoAccess) vm.loadLocalVideos(force = true)
+    }
 
-        Spacer(Modifier.height(4.dp))
-
+    LaunchedEffect(tab) {
         if (tab == 0) {
-            if (prefs.favorites.isEmpty()) {
-                EmptyState(
-                    "Nothing saved yet",
-                    "Tap the bookmark on any title and it will wait for you here.",
-                    Icons.Rounded.Bookmark,
-                )
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 140.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    items(prefs.favorites, key = { it.id.key }) { item ->
-                        PosterCard(item, onClick = { onOpen(item) }, fillWidth = true, compact = true)
-                    }
+            val granted = LocalVideos.hasPermission(context)
+            hasVideoAccess = granted
+            if (granted) {
+                vm.loadLocalVideos()
+            } else if (!askedOnce) {
+                askedOnce = true
+                permissionLauncher.launch(LocalVideos.permissions())
+            }
+        }
+    }
+
+    // Returning from the system settings with access granted should fill the list.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = LocalVideos.hasPermission(context)
+                hasVideoAccess = granted
+                if (granted) {
+                    if (vm.localVideos is Loadable.Ready) vm.loadLocalVideos(force = true)
+                    else vm.loadLocalVideos()
                 }
             }
-        } else {
-            if (prefs.history.isEmpty()) {
-                EmptyState(
-                    "No history",
-                    "Titles you start watching appear here with your progress.",
-                    Icons.Rounded.History,
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 140.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    item {
-                        SectionHead(
-                            title = "Recently watched",
-                            meta = "${prefs.history.size} titles",
-                            action = "Clear",
-                            onAction = { vm.clearHistory() },
-                        )
-                    }
-                    items(prefs.history, key = { it.details.id.key }) { entry ->
-                        HistoryRow(entry) { onHistory(entry) }
-                    }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val localState = vm.localVideos
+    val localCount = (localState as? Loadable.Ready)?.value?.size ?: 0
+
+    PullToRefreshBox(
+        isRefreshing = tab == 0 && vm.localRefreshing,
+        onRefresh = { if (tab == 0) vm.rescanLocalVideos() },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .pointerInput(tab) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { swipeTotal = 0f },
+                        onDragCancel = { swipeTotal = 0f },
+                        onDragEnd = {
+                            when {
+                                swipeTotal <= -swipeThreshold && tab < 2 -> tab += 1
+                                swipeTotal >= swipeThreshold && tab > 0 -> tab -= 1
+                            }
+                            swipeTotal = 0f
+                        },
+                    ) { _, amount -> swipeTotal += amount }
+                },
+            contentPadding = PaddingValues(bottom = 140.dp),
+        ) {
+            item {
+                Column(Modifier.padding(horizontal = 20.dp)) {
+                    Spacer(Modifier.height(6.dp))
+                    Eyebrow("Library", color = palette.accent)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Your shelf.", style = MaterialTheme.typography.displaySmall)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        when {
+                            tab != 0 -> "${prefs.favorites.size} saved · ${prefs.history.size} watched"
+                            !hasVideoAccess -> "Allow access to play videos from this device"
+                            localState is Loadable.Loading -> "Scanning this device…"
+                            localCount > 0 -> "$localCount videos on this device"
+                            else -> "No videos found on this device"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Segmented(
+                        options = listOf("Local", "Watchlist", "History"),
+                        selected = tab,
+                        onSelect = { tab = it },
+                    )
+                    Spacer(Modifier.height(4.dp))
                 }
+            }
+
+            when (tab) {
+                0 -> localSection(
+                    state = localState,
+                    hasAccess = hasVideoAccess,
+                    onAllow = { permissionLauncher.launch(LocalVideos.permissions()) },
+                    onPlay = onPlayLocal,
+                )
+
+                1 -> favoritesSection(prefs.favorites, onOpen)
+
+                else -> historySection(
+                    history = prefs.history,
+                    onHistory = onHistory,
+                    onClear = { vm.clearHistory() },
+                )
             }
         }
     }
 }
+
+/* ------------------------------- local ------------------------------- */
+
+private fun LazyListScope.localSection(
+    state: Loadable<List<LocalVideo>>,
+    hasAccess: Boolean,
+    onAllow: () -> Unit,
+    onPlay: (LocalVideo) -> Unit,
+) {
+    if (!hasAccess) {
+        item { PermissionCard(onAllow) }
+        return
+    }
+    when (state) {
+        is Loadable.Ready -> {
+            val videos = state.value
+            if (videos.isEmpty()) {
+                item {
+                    EmptyState(
+                        "No videos on this device",
+                        "Videos saved in your phone's gallery will show up here, ready to play.",
+                        Icons.Rounded.VideoLibrary,
+                    )
+                }
+            } else {
+                item {
+                    SectionHead(
+                        title = "On this device",
+                        meta = "${videos.size} videos",
+                    )
+                }
+                items(videos, key = { it.uri }) { video ->
+                    Box(Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) {
+                        LocalVideoRow(video) { onPlay(video) }
+                    }
+                }
+            }
+        }
+
+        is Loadable.Failed -> item {
+            EmptyState("Couldn't read your videos", state.message, Icons.Rounded.VideoLibrary)
+        }
+
+        else -> item {
+            Box(
+                Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = LocalMoviyanPalette.current.accent,
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+    }
+}
+
+private fun LazyListScope.favoritesSection(
+    favorites: List<CatalogItem>,
+    onOpen: (CatalogItem) -> Unit,
+) {
+    if (favorites.isEmpty()) {
+        item {
+            EmptyState(
+                "Nothing saved yet",
+                "Tap the bookmark on any title and it will wait for you here.",
+                Icons.Rounded.Bookmark,
+            )
+        }
+        return
+    }
+    items(favorites.chunked(3)) { row ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            row.forEach { item ->
+                Box(Modifier.weight(1f)) {
+                    PosterCard(item, onClick = { onOpen(item) }, fillWidth = true, compact = true)
+                }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+private fun LazyListScope.historySection(
+    history: List<HistoryEntry>,
+    onHistory: (HistoryEntry) -> Unit,
+    onClear: () -> Unit,
+) {
+    if (history.isEmpty()) {
+        item {
+            EmptyState(
+                "No history",
+                "Titles you start watching appear here with your progress.",
+                Icons.Rounded.History,
+            )
+        }
+        return
+    }
+    item {
+        SectionHead(
+            title = "Recently watched",
+            meta = "${history.size} titles",
+            action = "Clear",
+            onAction = onClear,
+        )
+    }
+    items(history, key = { it.details.id.key }) { entry ->
+        Box(Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) {
+            HistoryRow(entry) { onHistory(entry) }
+        }
+    }
+}
+
+@Composable
+private fun PermissionCard(onAllow: () -> Unit) {
+    val palette = LocalMoviyanPalette.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(palette.accent.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.VideoLibrary,
+                null,
+                tint = palette.accent,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("Play your own videos", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Allow access to the videos on this device and they will show up here, ready to play in Moviyan.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Box(
+            Modifier
+                .clip(CircleShape)
+                .background(palette.accent)
+                .clickable(onClick = onAllow)
+                .padding(horizontal = 22.dp, vertical = 11.dp)
+        ) {
+            Text(
+                "Allow access",
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.onAccent,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalVideoRow(video: LocalVideo, onClick: () -> Unit) {
+    val palette = LocalMoviyanPalette.current
+    val shape = RoundedCornerShape(14.dp)
+    Pressable(onClick = onClick) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .border(1.dp, MaterialTheme.colorScheme.border, shape)
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(width = 112.dp, height = 63.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                VideoThumb(video.uri, Modifier.fillMaxSize())
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (video.durationMs > 0) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.66f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            LocalVideo.clock(video.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    video.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    buildString {
+                        video.folder?.takeIf { it.isNotBlank() }?.let { append(it).append("  ·  ") }
+                        append(formatSize(video.sizeBytes) ?: "Video")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoThumb(uri: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, uri) {
+        value = withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    context.contentResolver.loadThumbnail(Uri.parse(uri), Size(320, 180), null)
+                }.getOrNull()?.asImageBitmap()
+            } else {
+                null
+            }
+        }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        val frame = bitmap
+        if (frame != null) {
+            Image(
+                frame,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                Icons.Rounded.Movie,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+/* ------------------------------- history ----------------------------- */
 
 @Composable
 private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
@@ -165,6 +539,13 @@ private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.Movie,
+                        null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.align(Alignment.Center).size(18.dp),
                     )
                 }
                 Box(

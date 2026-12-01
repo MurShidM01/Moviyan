@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -770,7 +771,8 @@ val ScreenGutter = PaddingValues(horizontal = 20.dp)
 
 /**
  * Pill segment control shared by Library and Downloads so the two tabs read
- * as one product rather than two designs.
+ * as one product rather than two designs. [badges] adds a small count pill
+ * to a segment without stuffing the number into the label.
  */
 @Composable
 fun Segmented(
@@ -778,6 +780,7 @@ fun Segmented(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    badges: List<Int?> = emptyList(),
 ) {
     val palette = LocalMoviyanPalette.current
     Row(
@@ -790,6 +793,7 @@ fun Segmented(
     ) {
         options.forEachIndexed { index, label ->
             val isSelected = selected == index
+            val badge = badges.getOrNull(index)
             Box(
                 Modifier
                     .weight(1f)
@@ -799,12 +803,38 @@ fun Segmented(
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (isSelected) palette.onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isSelected) palette.onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    if (badge != null && badge > 0) {
+                        Spacer(Modifier.width(5.dp))
+                        Box(
+                            Modifier
+                                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) palette.onAccent.copy(alpha = 0.22f)
+                                    else palette.accent.copy(alpha = 0.14f)
+                                )
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (badge > 99) "99+" else badge.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    lineHeight = 9.sp,
+                                    letterSpacing = 0.sp,
+                                ),
+                                color = if (isSelected) palette.onAccent else palette.accent,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

@@ -154,7 +154,10 @@ private fun MoviyanRoot(vm: MainViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.verifyDownloads()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.verifyDownloads()
+                vm.refreshLocalVideos()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -205,8 +208,12 @@ private fun MoviyanRoot(vm: MainViewModel) {
                     },
                     onSearch = { nav.navigate("search") { launchSingleTop = true } },
                     onHistory = { entry ->
-                        vm.openDetails(entry.details.id)
-                        nav.navigate("details/${encodeKey(entry.details.id.key)}")
+                        if (entry.details.id.provider == ProviderKind.LOCAL) {
+                            vm.playLocalFromHistory(entry)
+                        } else {
+                            vm.openDetails(entry.details.id)
+                            nav.navigate("details/${encodeKey(entry.details.id.key)}")
+                        }
                     },
                 )
             }
@@ -225,9 +232,14 @@ private fun MoviyanRoot(vm: MainViewModel) {
                         nav.navigate("details/${encodeKey(item.id.key)}")
                     },
                     onHistory = { entry ->
-                        vm.openDetails(entry.details.id)
-                        nav.navigate("details/${encodeKey(entry.details.id.key)}")
+                        if (entry.details.id.provider == ProviderKind.LOCAL) {
+                            vm.playLocalFromHistory(entry)
+                        } else {
+                            vm.openDetails(entry.details.id)
+                            nav.navigate("details/${encodeKey(entry.details.id.key)}")
+                        }
                     },
+                    onPlayLocal = { video -> vm.playLocal(video) },
                 )
             }
             composable("settings") { SettingsScreen(vm) }
