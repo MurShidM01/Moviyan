@@ -1,6 +1,7 @@
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 plugins {
     id("com.android.application")
@@ -11,9 +12,37 @@ plugins {
 }
 
 // Version follows the build date: versionCode YYYYMMDD, versionName vYYYY.MM.DD.
-val buildStamp: String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+// The build host is often a Linux container whose clock stays on UTC, which is
+// a day behind the phone for a few hours after local midnight. Resolve the
+// device's own zone so the version always matches the calendar date the build
+// was made on: -Pmoviyan.timezone, then $TZ, then the Android property, then
+// the host default.
+fun buildTimeZone(): TimeZone {
+    val configured = providers.gradleProperty("moviyan.timezone").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?: System.getenv("TZ")?.takeIf { it.isNotBlank() }
+    if (configured != null) return TimeZone.getTimeZone(configured)
+
+    val device = runCatching {
+        ProcessBuilder("getprop", "persist.sys.timezone")
+            .redirectErrorStream(true)
+            .start()
+            .inputStream.bufferedReader()
+            .use { it.readText().trim() }
+    }.getOrNull()
+    if (!device.isNullOrBlank() && device.contains("/")) return TimeZone.getTimeZone(device)
+
+    return TimeZone.getDefault()
+}
+
+val buildZone: TimeZone = buildTimeZone()
+val buildStamp: String = SimpleDateFormat("yyyyMMdd", Locale.US)
+    .apply { timeZone = buildZone }
+    .format(Date())
 val buildVersionName: String =
     "v${buildStamp.substring(0, 4)}.${buildStamp.substring(4, 6)}.${buildStamp.substring(6, 8)}"
+
+logger.lifecycle("Moviyan build $buildStamp ($buildVersionName) in ${buildZone.id}")
 
 android {
     namespace = "com.aliedu.app.moviyan"

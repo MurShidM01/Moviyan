@@ -79,6 +79,9 @@ cd Moviyan
 ./gradlew assembleRelease    # minified, signed, split per ABI
 ```
 
+Add `-Pmoviyan.timezone=Europe/Berlin` if the build host's clock and your
+calendar disagree about the date.
+
 ## Versioning
 
 Every build carries the date it was produced, so versions sort correctly and
@@ -86,13 +89,17 @@ match their release tag.
 
 | Field | Format | Example |
 | --- | --- | --- |
-| `versionCode` | `YYYYMMDD` | `20261201` |
-| `versionName` | `vYYYY.MM.DD` | `v2026.12.01` |
+| `versionCode` | `YYYYMMDD` | `20261202` |
+| `versionName` | `vYYYY.MM.DD` | `v2026.12.02` |
 
-The value is generated in `app/build.gradle.kts` and exposed to the app as
-`BuildConfig.BUILD_STAMP`. On launch the splash quietly asks GitHub for the
-newest release; if the tag is newer, an update chip appears and Settings →
-About links to it.
+The stamp is generated in `app/build.gradle.kts` and exposed to the app as
+`BuildConfig.BUILD_STAMP`. The time zone is resolved from `-Pmoviyan.timezone`,
+then `$TZ`, then the phone's `persist.sys.timezone`, then the host default — so
+a container clock stuck on UTC still stamps the date the build was made on.
+
+On launch the splash asks GitHub for the newest release. If it is newer the
+update is mandatory: the dialog downloads the APK for the device's ABI and hands
+it to the system installer without leaving the app.
 
 ## Project layout
 
