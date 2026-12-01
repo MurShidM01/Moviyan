@@ -1,0 +1,129 @@
+package com.aliedu.app.moviyan.core
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
+import com.aliedu.app.moviyan.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import okhttp3.Request
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * Fetches a release APK into the app cache and hands it to the system
+ * installer. Everything stays inside the app — no browser, no external
+ * download manager.
+ */
+object UpdateInstaller {
+
+    sealed interface Progress {
+        data class Percent(val fraction: Float, val received: Long, val total: Long) : Progress
+        data class Done(val file: File) : Progress
+    }
+
+    fun download(context: Context, version: String, asset: Updates.Asset): Flow<Progress> = flow {
+        val target = fileFor(context, version, asset.name)
+        val complete = target.isFile && target.length() > 0 &&
+            (asset.size <= 0 || target.length() == asset.size)
+        if (complete) {
+            emit(Progress.Done(target))
+            return@flow
+        }
+        target.delete()
+
+        val partial = File(target.path + ".part")
+        partial.delete()
+
+        val request = Request.Builder()
+            .url(asset.url)
+            .header("Accept", "application/octet-stream")
+            .header("User-Agent", "Moviyan/${BuildConfig.VERSION_NAME}")
+            .build()
+
+        var received = 0L
+        var total = asset.size
+        // A release APK can take longer than the API client's call timeout, so
+        // downloads get their own client with no whole-call deadline.
+        val client = Net.client.newBuilder()
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("Download failed (${response.code})")
+            val body = response.body ?: error("Empty download")
+            if (body.contentLength() > 0) total = body.contentLength()
+            body.byteStream().use { input ->
+                partial.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var lastEmit = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        received += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 120) {
+                            lastEmit = now
+                            emit(
+                                Progress.Percent(
+                                    fraction = if (total > 0) (received.toFloat() / total) else 0f,
+                                    received = received,
+                                    total = total,
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (partial.length() <= 0) {
+            partial.delete()
+            error("Download was empty")
+        }
+        if (!partial.renameTo(target)) {
+            partial.copyTo(target, overwrite = true)
+            partial.delete()
+        }
+        emit(Progress.Done(target))
+    }.flowOn(Dispatchers.IO)
+
+    /** True when Android will let this app launch a package installer. */
+    fun canInstall(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+
+    fun requestInstallPermission(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val intent = Intent(
+            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun install(context: Context, file: File) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.updates",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun fileFor(context: Context, version: String, assetName: String): File {
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val safe = assetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val tag = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(dir, "$tag-$safe")
+    }
+}

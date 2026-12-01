@@ -13,14 +13,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,8 +50,8 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,6 +60,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,6 +90,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.aliedu.app.moviyan.data.model.ProviderKind
+import com.aliedu.app.moviyan.core.Connectivity
+import com.aliedu.app.moviyan.ui.components.UpdateDialog
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.state.UpdateState
 import com.aliedu.app.moviyan.ui.screens.DetailsScreen
@@ -112,10 +119,20 @@ class MainActivity : ComponentActivity() {
             val vm: MainViewModel = viewModel()
             val prefs by vm.prefs.collectAsStateWithLifecycle()
             MoviyanTheme(theme = prefs.theme) {
-                LaunchedEffect(Unit) { vm.checkForUpdates() }
+                LaunchedEffect(Unit) { vm.checkForUpdates(force = true) }
+                var splashDone by remember { mutableStateOf(false) }
+                val update = vm.updateState
                 Box(Modifier.fillMaxSize()) {
                     MoviyanRoot(vm)
-                    IntroSplash(vm)
+                    IntroSplash(vm) { splashDone = true }
+                }
+                if (splashDone && update is UpdateState.Available) {
+                    UpdateDialog(
+                        version = update.version,
+                        download = vm.updateDownload,
+                        onUpdate = { vm.startUpdateDownload() },
+                        onInstall = { vm.installUpdate() },
+                    )
                 }
             }
         }
@@ -396,6 +413,8 @@ private fun MoviyanBottomBar(
     }
 }
 
+private enum class SplashPhase { CONNECTION, PROVIDERS, VERSION }
+
 /**
  * The one and only splash, drawn in the theme the viewer actually picked: the
  * system splash is reduced to a bare background (transparent icon), so this is
@@ -403,11 +422,11 @@ private fun MoviyanBottomBar(
  * active palette, light or dark.
  */
 @Composable
-private fun IntroSplash(vm: MainViewModel) {
+private fun IntroSplash(vm: MainViewModel, onFinished: () -> Unit) {
     val palette = LocalMoviyanPalette.current
-    val update = vm.updateState
     var visible by remember { mutableStateOf(true) }
     var started by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
     // The system splash can only use an XML colour, so start from that exact
     // value and cross-fade into the theme the viewer picked. No hard cut.
     val systemCanvas = colorResource(R.color.splash_background)
@@ -415,11 +434,6 @@ private fun IntroSplash(vm: MainViewModel) {
         targetValue = if (started) MaterialTheme.colorScheme.background else systemCanvas,
         animationSpec = tween(durationMillis = 340),
         label = "splashCanvas",
-    )
-    val progress by animateFloatAsState(
-        targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 720, easing = LinearEasing),
-        label = "splashProgress",
     )
     val contentAlpha by animateFloatAsState(
         targetValue = if (started) 1f else 0f,
@@ -432,10 +446,63 @@ private fun IntroSplash(vm: MainViewModel) {
         label = "splashScale",
     )
 
+    var phase by remember { mutableStateOf(SplashPhase.CONNECTION) }
+    var online by remember { mutableStateOf(true) }
+    var providerCount by remember { mutableIntStateOf(0) }
+    var versionRevealed by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    // Five seconds minimum, then wait for the release probe so the splash never
+    // ends before the answer arrives. The ceiling keeps a dead connection from
+    // trapping anyone here.
     LaunchedEffect(Unit) {
         started = true
-        delay(900)
+        val began = System.currentTimeMillis()
+        val minimum = 5_000L
+        val ceiling = 12_000L
+
+        phase = SplashPhase.CONNECTION
+        online = Connectivity.isOnline(context)
+        delay(1_600)
+
+        phase = SplashPhase.PROVIDERS
+        providerCount = vm.prefs.value.enabledProviders.size
+        delay(1_600)
+
+        phase = SplashPhase.VERSION
+        val versionBegan = System.currentTimeMillis()
+        while (true) {
+            val elapsed = System.currentTimeMillis() - began
+            val state = vm.updateState
+            val settled = state !is UpdateState.Checking && state !is UpdateState.Idle
+            if (!versionRevealed && System.currentTimeMillis() - versionBegan >= 700) {
+                versionRevealed = true
+            }
+            progress = (elapsed.toFloat() / minimum).coerceIn(0f, 0.97f)
+            if (elapsed >= minimum && (settled || elapsed >= ceiling)) break
+            delay(80)
+        }
+        progress = 1f
+        delay(180)
         visible = false
+        onFinished()
+    }
+
+    val updateState = vm.updateState
+    val checking = phase != SplashPhase.VERSION ||
+        !versionRevealed ||
+        updateState is UpdateState.Checking ||
+        updateState is UpdateState.Idle
+    val status = when {
+        phase == SplashPhase.CONNECTION -> "Checking internet connection…"
+        phase == SplashPhase.PROVIDERS -> "Checking $providerCount providers…"
+        !versionRevealed -> "Checking version…"
+        updateState is UpdateState.Available -> "${updateState.version} available"
+        updateState is UpdateState.Current -> "Up to date"
+        !online -> "No connection · starting offline"
+        updateState is UpdateState.NoReleases -> "Ready"
+        updateState is UpdateState.Unavailable -> "Couldn't reach the update server"
+        else -> "Checking version…"
     }
 
     AnimatedVisibility(
@@ -470,30 +537,31 @@ private fun IntroSplash(vm: MainViewModel) {
                     ),
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                AnimatedVisibility(
-                    visible = update is UpdateState.Available,
-                    enter = fadeIn(tween(240)),
-                ) {
-                    val version = (update as? UpdateState.Available)?.version.orEmpty()
+                AnimatedContent(
+                    targetState = status,
+                    transitionSpec = {
+                        (slideInVertically { it / 2 } + fadeIn(tween(180))) togetherWith
+                            (slideOutVertically { -it / 2 } + fadeOut(tween(140)))
+                    },
+                    label = "splashStatus",
+                ) { line ->
                     Row(
-                        Modifier
-                            .padding(top = 14.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent.copy(alpha = 0.14f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        Modifier.padding(top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Rounded.SystemUpdateAlt,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
+                        if (checking) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 1.5.dp,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                        }
                         Text(
-                            "$version available",
+                            line,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
+                            color = if (updateState is UpdateState.Available) palette.accent
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

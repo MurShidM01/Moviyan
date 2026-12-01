@@ -1,6 +1,7 @@
 package com.aliedu.app.moviyan.ui.state
 
 import android.app.Application
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.MoviyanApplication
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.core.UpdateInstaller
 import com.aliedu.app.moviyan.core.Updates
 import com.aliedu.app.moviyan.data.prefs.HistoryEntry
 import com.aliedu.app.moviyan.data.repository.MediaRepository
@@ -34,10 +36,12 @@ import com.aliedu.app.moviyan.data.model.ReleaseBundle
 import com.aliedu.app.moviyan.data.model.SearchBundle
 import com.aliedu.app.moviyan.data.provider.AddonConfig
 import com.aliedu.app.moviyan.data.provider.AddonRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -76,6 +80,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
+    var updateDownload by mutableStateOf<UpdateDownload>(UpdateDownload.Idle)
+        private set
+    private var updateJob: Job? = null
     private var lastUpdateCheck = 0L
     var searchQuery by mutableStateOf("")
         private set
@@ -409,7 +416,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     lastUpdateCheck = System.currentTimeMillis()
                     val release = check.release
                     if (Updates.codeOf(release.version) > BuildConfig.VERSION_CODE) {
-                        UpdateState.Available(release.version, release.url)
+                        UpdateState.Available(
+                            version = release.version,
+                            url = release.url,
+                            apk = Updates.apkFor(release, Build.SUPPORTED_ABIS.toList()),
+                        )
                     } else {
                         UpdateState.Current(release.version)
                     }
@@ -418,6 +429,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Updates.Check.Failed -> UpdateState.Unavailable
             }
         }
+    }
+
+    /** Downloads the matching release APK into the cache, reporting progress. */
+    fun startUpdateDownload() {
+        val available = updateState as? UpdateState.Available ?: return
+        val asset = available.apk
+        if (asset == null) {
+            updateDownload = UpdateDownload.Failed(
+                available.version,
+                "No download is available for this device yet.",
+            )
+            return
+        }
+        if (updateDownload is UpdateDownload.Downloading) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            updateDownload = UpdateDownload.Downloading(available.version, 0f, 0L, asset.size)
+            try {
+                UpdateInstaller.download(getApplication(), available.version, asset).collect { progress ->
+                    updateDownload = when (progress) {
+                        is UpdateInstaller.Progress.Percent -> UpdateDownload.Downloading(
+                            version = available.version,
+                            fraction = progress.fraction,
+                            received = progress.received,
+                            total = progress.total,
+                        )
+                        is UpdateInstaller.Progress.Done ->
+                            UpdateDownload.Ready(available.version, progress.file)
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (t: Throwable) {
+                val friendly = ErrorText.of(t).let {
+                    if (it == ErrorText.GENERIC) "The update couldn't be downloaded. Try again." else it
+                }
+                updateDownload = UpdateDownload.Failed(available.version, friendly)
+            }
+        }
+    }
+
+    /** Opens the system installer for the APK that was just downloaded. */
+    fun installUpdate() {
+        val ready = updateDownload as? UpdateDownload.Ready ?: return
+        val context = getApplication<Application>()
+        if (!UpdateInstaller.canInstall(context)) {
+            UpdateInstaller.requestInstallPermission(context)
+            return
+        }
+        runCatching { UpdateInstaller.install(context, ready.file) }
+            .onFailure {
+                updateDownload = UpdateDownload.Failed(
+                    ready.version,
+                    "Couldn't open the installer. Try again.",
+                )
+            }
     }
 
     fun setTheme(theme: String) = viewModelScope.launch { store.setTheme(theme) }

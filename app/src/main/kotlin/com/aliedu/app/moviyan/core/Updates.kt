@@ -3,6 +3,9 @@ package com.aliedu.app.moviyan.core
 import com.aliedu.app.moviyan.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
@@ -13,11 +16,18 @@ import okhttp3.Request
  */
 object Updates {
 
+    data class Asset(
+        val name: String,
+        val url: String,
+        val size: Long,
+    )
+
     data class Release(
         val version: String,
         val url: String,
         val title: String?,
         val publishedAt: String?,
+        val assets: List<Asset> = emptyList(),
     )
 
     sealed interface Check {
@@ -54,6 +64,7 @@ object Updates {
                                         ?: BuildConfig.GITHUB_RELEASES,
                                     title = json["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
                                     publishedAt = json["published_at"]?.jsonPrimitive?.content,
+                                    assets = parseAssets(json["assets"]),
                                 )
                             )
                         }
@@ -63,7 +74,41 @@ object Updates {
         }.getOrElse { Check.Failed }
     }
 
-    /** "v2026.11.30" → 20261130, so tags compare the same way as versionCode. */
+    /** "vYYYY.MM.DD" → YYYYMMDD, so tags compare the same way as versionCode. */
     fun codeOf(version: String): Int =
         version.filter { it.isDigit() }.take(8).toIntOrNull() ?: 0
+
+    private fun parseAssets(element: JsonElement?): List<Asset> {
+        val array = element as? JsonArray ?: return emptyList()
+        return array.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val url = obj["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val size = obj["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+            Asset(name, url, size)
+        }
+    }
+
+    /**
+     * Picks the APK that matches this phone, falling back to the universal
+     * build and finally to any APK the release happens to carry.
+     */
+    fun apkFor(release: Release, abis: List<String>): Asset? {
+        val apks = release.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        if (apks.isEmpty()) return null
+        val preferred = abis.mapNotNull { abi ->
+            when {
+                abi.startsWith("arm64") -> "arm64-v8a"
+                abi.startsWith("armeabi") -> "armeabi-v7a"
+                abi.startsWith("x86_64") -> "x86_64"
+                abi.startsWith("x86") -> "x86"
+                else -> null
+            }
+        }
+        preferred.forEach { abi ->
+            apks.firstOrNull { it.name.contains(abi, ignoreCase = true) }?.let { return it }
+        }
+        return apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }
+            ?: apks.firstOrNull()
+    }
 }

@@ -10,7 +10,7 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Version follows the build date: versionCode 20261130, versionName v2026.11.30.
+// Version follows the build date: versionCode YYYYMMDD, versionName vYYYY.MM.DD.
 val buildStamp: String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
 val buildVersionName: String =
     "v${buildStamp.substring(0, 4)}.${buildStamp.substring(4, 6)}.${buildStamp.substring(6, 8)}"
