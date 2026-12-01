@@ -33,9 +33,10 @@ providers at once — built with Kotlin and Jetpack Compose.
 | --- | --- |
 | **One search, every source** | Query all enabled providers in parallel; partial failures are reported without hiding results. |
 | **Real catalogues** | Movies, series, seasons and episode lists with posters, ratings and metadata. |
-| **Player built for a phone** | Gesture seeking, double-tap skip, hold for 2x, volume and brightness swipes, lock, PiP, resume prompt, autoplay next. |
+| **Player built for a phone** | Gesture seeking, double-tap skip, hold for 2x, volume and brightness swipes, lock with auto-hiding controls, in-player resolution switching, PiP, resume prompt, autoplay next. |
+| **Plays your own videos** | Ask once for media access, then browse and play everything in your gallery from Library → Local. |
 | **Offline downloads** | HTTP range resume, pause/resume, progress notification, and a media-library folder layout. |
-| **Your library** | Room-backed watchlist, watch history and resume points that survive reinstalls of the app data. |
+| **Your library** | Local videos, watchlist and watch history behind one swipeable segmented control, with Room-backed progress that survives restarts. |
 | **Made to look right** | 16 hand-tuned palettes, Material 3 shapes, Space Grotesk type scale, edge-to-edge layout. |
 
 ## Providers
@@ -85,8 +86,8 @@ match their release tag.
 
 | Field | Format | Example |
 | --- | --- | --- |
-| `versionCode` | `YYYYMMDD` | `20261130` |
-| `versionName` | `vYYYY.MM.DD` | `v2026.11.30` |
+| `versionCode` | `YYYYMMDD` | `20261201` |
+| `versionName` | `vYYYY.MM.DD` | `v2026.12.01` |
 
 The value is generated in `app/build.gradle.kts` and exposed to the app as
 `BuildConfig.BUILD_STAMP`. On launch the splash quietly asks GitHub for the
