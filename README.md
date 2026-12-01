@@ -60,7 +60,7 @@ Grab the newest APK from [**Releases**](https://github.com/MurShidM01/Moviyan/re
 | Device | APK | Size |
 | --- | --- | --- |
 | Most phones (64-bit ARM) | `app-arm64-v8a-release.apk` | ~7.8 MB |
-| Older 32-bit phones | `app-armeabi-v7a-release.apk` | ~7.3 MB |
+| Older 32-bit phones | `app-armeabi-v7a-release.apk` | ~7.4 MB |
 | Emulators (x86_64) | `app-x86_64-release.apk` | ~8.1 MB |
 | Anything else | `app-universal-release.apk` | ~17 MB |
 
