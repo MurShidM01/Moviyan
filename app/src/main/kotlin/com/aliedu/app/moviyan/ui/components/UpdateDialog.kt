@@ -1,10 +1,5 @@
 package com.aliedu.app.moviyan.ui.components
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -113,26 +108,18 @@ fun UpdateDialog(
 
                 Spacer(Modifier.height(18.dp))
 
-                AnimatedContent(
-                    targetState = download,
-                    transitionSpec = {
-                        fadeIn(tween(180)) togetherWith fadeOut(tween(120))
-                    },
-                    label = "updatePhase",
-                ) { state ->
-                    when (state) {
-                        is UpdateDownload.Downloading -> DownloadingBlock(
-                            fraction = state.fraction,
-                            received = state.received,
-                            total = state.total,
-                        )
+                when (val state = download) {
+                    is UpdateDownload.Downloading -> DownloadingBlock(
+                        fraction = state.fraction,
+                        received = state.received,
+                        total = state.total,
+                    )
 
-                        is UpdateDownload.Ready -> ReadyBlock()
+                    is UpdateDownload.Ready -> ReadyBlock()
 
-                        is UpdateDownload.Failed -> FailedBlock(state.message)
+                    is UpdateDownload.Failed -> FailedBlock(state.message)
 
-                        UpdateDownload.Idle -> IdleBlock(version)
-                    }
+                    UpdateDownload.Idle -> IdleBlock(version)
                 }
 
                 Spacer(Modifier.height(20.dp))
