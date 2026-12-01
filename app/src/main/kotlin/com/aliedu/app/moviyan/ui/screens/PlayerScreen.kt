@@ -23,6 +23,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -122,8 +126,10 @@ import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.ErrorText
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.Subtitle
+import com.aliedu.app.moviyan.data.model.formatSize
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
@@ -133,7 +139,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class Sheet { NONE, SPEED, SUBTITLE, AUDIO }
+private enum class Sheet { NONE, SPEED, SUBTITLE, AUDIO, QUALITY }
 
 private data class Burst(val forward: Boolean, val id: Long)
 
@@ -168,6 +174,9 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
 
     var locked by remember { mutableStateOf(false) }
     var lockHint by remember { mutableStateOf(false) }
+    // While locked the unlock affordance peeks in for a few seconds and then
+    // fades away; a tap anywhere brings it back.
+    var lockUiVisible by remember { mutableStateOf(false) }
     var burst by remember { mutableStateOf<Burst?>(null) }
     var seekPreview by remember { mutableStateOf<Long?>(null) }
     var seekDelta by remember { mutableLongStateOf(0L) }
@@ -176,6 +185,10 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
     var boosting by remember { mutableStateOf(false) }
     var lastTap by remember { mutableLongStateOf(0L) }
     var tapToken by remember { mutableIntStateOf(0) }
+    // Survives a source swap so a quality change resumes where it left off.
+    var carryPosition by remember { mutableStateOf<Long?>(null) }
+    var switching by remember { mutableStateOf(false) }
+    var switchNote by remember { mutableStateOf<String?>(null) }
 
     val season = release.season ?: 0
     val episode = release.episode ?: 0
@@ -285,7 +298,12 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
     }
 
     LaunchedEffect(player) {
-        var checked = false
+        val carry = carryPosition
+        if (carry != null) {
+            carryPosition = null
+            player.seekTo(carry)
+        }
+        var checked = carry != null
         while (true) {
             position = player.currentPosition.coerceAtLeast(0)
             duration = player.duration.coerceAtLeast(0)
@@ -321,6 +339,42 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
         if (lockHint) {
             delay(5000)
             lockHint = false
+        }
+    }
+
+    // Locked mode keeps the screen clean: the unlock button shows briefly after
+    // locking or after a tap, then fades out on its own.
+    LaunchedEffect(locked, lockUiVisible) {
+        if (locked && lockUiVisible) {
+            delay(3600)
+            lockUiVisible = false
+            lockHint = false
+        }
+    }
+
+    LaunchedEffect(source.url) {
+        switching = false
+    }
+
+    LaunchedEffect(vm.resolveError) {
+        if (vm.resolveError != null && switching) {
+            switching = false
+            carryPosition = null
+            switchNote = "Couldn't switch quality"
+            vm.dismissResolveError()
+            delay(2600)
+            switchNote = null
+        }
+    }
+
+    // A mirror that never answers should not leave the switch chip on screen.
+    LaunchedEffect(switching) {
+        if (switching) {
+            delay(15_000)
+            if (switching) {
+                switching = false
+                carryPosition = null
+            }
         }
     }
 
@@ -384,6 +438,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         val down = awaitFirstDown(requireUnconsumed = true)
 
                         if (locked) {
+                            lockUiVisible = true
                             lockHint = true
                             controlsVisible = false
                             while (true) {
@@ -505,6 +560,42 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
         if (buffering && error == null) {
             Box(Modifier.align(Alignment.Center).size(46.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp)
+            }
+        }
+
+        // Quality switch feedback, kept tiny so it never fights the video.
+        if (switching || switchNote != null) {
+            Row(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 24.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (switching) {
+                    CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 1.5.dp,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "Switching quality…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                    )
+                } else {
+                    switchNote?.let { note ->
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                        )
+                    }
+                }
             }
         }
 
@@ -708,8 +799,12 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                             buildString {
                                 append(release.provider.short)
                                 if (season > 0) append("  ·  S$season E$episode")
-                                append("  ·  ").append(release.quality ?: "HD")
-                                release.codec?.let { append("  ·  $it") }
+                                if (release.provider == ProviderKind.LOCAL) {
+                                    append("  ·  On this device")
+                                } else {
+                                    append("  ·  ").append(release.quality ?: "HD")
+                                    release.codec?.let { append("  ·  $it") }
+                                }
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.55f),
@@ -812,6 +907,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         onClick = {
                             locked = true
                             controlsVisible = false
+                            lockUiVisible = true
                             lockHint = true
                         },
                         size = 46,
@@ -870,14 +966,20 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                    val qualityTag = when {
+                        release.provider == ProviderKind.LOCAL -> "Local"
+                        !release.quality.isNullOrBlank() -> release.quality
+                        else -> "${release.resolution}p"
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ToolAction(Icons.Rounded.Speed, "${speed}x") { sheet = Sheet.SPEED }
-                        ToolAction(Icons.Rounded.Subtitles, "Subtitles") { sheet = Sheet.SUBTITLE }
+                        ToolAction(Icons.Rounded.Subtitles, "Subs") { sheet = Sheet.SUBTITLE }
                         ToolAction(Icons.Rounded.Audiotrack, "Audio") { sheet = Sheet.AUDIO }
+                        ToolAction(Icons.Rounded.HighQuality, qualityTag) { sheet = Sheet.QUALITY }
                         ToolAction(Icons.Rounded.AspectRatio, aspectLabel(resizeMode)) {
                             resizeMode = when (resizeMode) {
                                 AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -896,9 +998,10 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             }
         }
 
-        // Locked mode: the unlock affordance sits exactly where the lock was.
+        // Locked mode: the unlock affordance sits exactly where the lock was,
+        // then fades out so nothing sits on top of the video.
         AnimatedVisibility(
-            visible = locked,
+            visible = locked && lockUiVisible,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(180)),
             modifier = Modifier.fillMaxSize(),
@@ -915,6 +1018,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         onClick = {
                             locked = false
                             lockHint = false
+                            lockUiVisible = false
                             controlsVisible = true
                         },
                         size = 46,
@@ -939,6 +1043,17 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             }
         }
 
+        // One row per available source, best quality first. The sheet scrolls
+        // when a title has many mirrors instead of squeezing them together.
+        val qualityOptions = remember(release, vm.playbackReleases) {
+            (listOf(release) + vm.playbackReleases)
+                .distinctBy { "${it.provider}:${it.filename}" }
+                .sortedWith(
+                    compareByDescending<Release> { it.resolution }
+                        .thenBy { it.provider.short }
+                )
+        }
+
         AnimatedVisibility(
             visible = sheet != Sheet.NONE,
             enter = slideInVertically { it },
@@ -950,9 +1065,19 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                 player = player,
                 speed = speed,
                 subtitles = source.subtitles,
+                current = release,
+                qualities = qualityOptions,
                 onSpeed = {
                     speed = it
                     player.setPlaybackSpeed(it)
+                },
+                onQuality = { chosen ->
+                    sheet = Sheet.NONE
+                    if (chosen.provider != release.provider || chosen.filename != release.filename) {
+                        carryPosition = player.currentPosition
+                        switching = true
+                        vm.play(details, chosen)
+                    }
                 },
                 onClose = { sheet = Sheet.NONE },
             )
@@ -1139,7 +1264,7 @@ private fun ToolAction(icon: ImageVector, label: String, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 7.dp, vertical = 6.dp),
     ) {
         Icon(icon, null, tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(21.dp))
         Spacer(Modifier.height(5.dp))
@@ -1254,7 +1379,10 @@ private fun TrackPanel(
     player: ExoPlayer,
     speed: Float,
     subtitles: List<Subtitle>,
+    current: Release,
+    qualities: List<Release>,
     onSpeed: (Float) -> Unit,
+    onQuality: (Release) -> Unit,
     onClose: () -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
@@ -1293,13 +1421,20 @@ private fun TrackPanel(
                     Sheet.SPEED -> "Playback speed"
                     Sheet.SUBTITLE -> "Subtitles"
                     Sheet.AUDIO -> "Audio track"
+                    Sheet.QUALITY -> "Resolution"
                     Sheet.NONE -> ""
                 },
                 style = MaterialTheme.typography.headlineSmall,
             )
             Spacer(Modifier.height(14.dp))
 
-            when (sheet) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when (sheet) {
                 Sheet.SPEED -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
@@ -1319,6 +1454,42 @@ private fun TrackPanel(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (selected) palette.onAccent else MaterialTheme.colorScheme.onSurface,
                                 )
+                            }
+                        }
+                    }
+                }
+
+                Sheet.QUALITY -> {
+                    if (current.provider == ProviderKind.LOCAL) {
+                        TrackRow("Original file", true, hint = "On this device") {}
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Local videos play at their native quality.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            if (qualities.size == 1) "1 source available"
+                            else "${qualities.size} sources available",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        qualities.forEach { option ->
+                            val selected = option.provider == current.provider &&
+                                option.filename == current.filename
+                            TrackRow(
+                                label = qualityText(option),
+                                selected = selected,
+                                hint = buildString {
+                                    append(option.provider.short)
+                                    option.language?.takeIf { it.isNotBlank() }
+                                        ?.let { append("  ·  ").append(it) }
+                                    formatSize(option.sizeBytes)?.let { append("  ·  ").append(it) }
+                                },
+                            ) {
+                                if (selected) onClose() else onQuality(option)
                             }
                         }
                     }
@@ -1392,6 +1563,7 @@ private fun TrackPanel(
                 }
 
                 Sheet.NONE -> Unit
+                }
             }
             Spacer(Modifier.height(10.dp))
         }
@@ -1399,7 +1571,12 @@ private fun TrackPanel(
 }
 
 @Composable
-private fun TrackRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun TrackRow(
+    label: String,
+    selected: Boolean,
+    hint: String? = null,
+    onClick: () -> Unit,
+) {
     val palette = LocalMoviyanPalette.current
     Row(
         Modifier
@@ -1409,12 +1586,21 @@ private fun TrackRow(label: String, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 8.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
+            )
+            if (hint != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    hint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         if (selected) {
             Icon(
                 Icons.Rounded.Check,
@@ -1423,6 +1609,20 @@ private fun TrackRow(label: String, selected: Boolean, onClick: () -> Unit) {
                 modifier = Modifier.size(17.dp),
             )
         }
+    }
+}
+
+private fun qualityText(release: Release): String {
+    val quality = release.quality?.trim()?.takeIf { it.isNotEmpty() }
+    if (quality != null) return quality
+    return when (release.resolution) {
+        2160 -> "4K"
+        1440 -> "1440p"
+        1080 -> "1080p"
+        720 -> "720p"
+        480 -> "480p"
+        360 -> "360p"
+        else -> "${release.resolution}p"
     }
 }
 
