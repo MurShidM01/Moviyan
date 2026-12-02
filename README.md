@@ -37,6 +37,8 @@ providers at once — built with Kotlin and Jetpack Compose.
 | **Plays your own videos** | Ask once for media access, then browse and play everything in your gallery from Library → Local. |
 | **Offline downloads** | HTTP range resume, pause/resume, progress notification, and a media-library folder layout. |
 | **Your library** | Local videos, watchlist and watch history behind one swipeable segmented control, with Room-backed progress that survives restarts. |
+| **Play or download in one tap** | A floating play button starts the best source, and the download sheet queues several mirrors — or a whole run of episodes — at once. |
+| **Family mode** | One switch in Settings blurs adult artwork everywhere, answers a tap with a plain explanation, and refuses to play or download it. |
 | **Made to look right** | 16 hand-tuned palettes, Material 3 shapes, Space Grotesk type scale, edge-to-edge layout. |
 
 ## Providers
@@ -89,8 +91,8 @@ match their release tag.
 
 | Field | Format | Example |
 | --- | --- | --- |
-| `versionCode` | `YYYYMMDD` | `20261202` |
-| `versionName` | `vYYYY.MM.DD` | `v2026.12.02` |
+| `versionCode` | `YYYYMMDD` | `20261203` |
+| `versionName` | `vYYYY.MM.DD` | `v2026.12.03` |
 
 The stamp is generated in `app/build.gradle.kts` and exposed to the app as
 `BuildConfig.BUILD_STAMP`. The time zone is resolved from `-Pmoviyan.timezone`,
