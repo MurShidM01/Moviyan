@@ -58,6 +58,7 @@ data class Prefs(
     val subtitleScale: Float = 1f,
     val preferredQuality: String = "auto",
     val recentSearches: List<String> = emptyList(),
+    val familyMode: Boolean = false,
 )
 
 val DEFAULT_ADDONS = listOf(
@@ -83,6 +84,7 @@ class Store(private val context: Context) {
         val SUB_SCALE = stringPreferencesKey("subtitle_scale")
         val QUALITY = stringPreferencesKey("preferred_quality")
         val RECENTS = stringPreferencesKey("recent_searches")
+        val FAMILY = stringPreferencesKey("family_mode")
     }
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
@@ -102,6 +104,7 @@ class Store(private val context: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotBlank() }
                 ?: emptyList(),
+            familyMode = p[Keys.FAMILY]?.toBooleanStrictOrNull() ?: false,
         )
     }
 
@@ -122,6 +125,8 @@ class Store(private val context: Context) {
     suspend fun setSubtitleScale(scale: Float) = edit { it[Keys.SUB_SCALE] = scale.toString() }
 
     suspend fun setPreferredQuality(quality: String) = edit { it[Keys.QUALITY] = quality }
+
+    suspend fun setFamilyMode(enabled: Boolean) = edit { it[Keys.FAMILY] = enabled.toString() }
 
     suspend fun addRecentSearch(query: String) {
         val clean = query.replace('\n', ' ').trim()

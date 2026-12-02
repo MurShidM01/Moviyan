@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -70,6 +71,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aliedu.app.moviyan.data.local.LocalVideo
+import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.data.local.LocalVideos
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.formatSize
@@ -79,6 +81,9 @@ import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.PosterCard
 import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.SectionHead
+import com.aliedu.app.moviyan.ui.components.FamilyMask
+import com.aliedu.app.moviyan.ui.components.LocalFamilyBlockedNotice
+import com.aliedu.app.moviyan.ui.components.LocalFamilyMode
 import com.aliedu.app.moviyan.ui.components.Segmented
 import com.aliedu.app.moviyan.ui.state.Loadable
 import com.aliedu.app.moviyan.ui.state.MainViewModel
@@ -145,6 +150,8 @@ fun LibraryScreen(
 
     val localState = vm.localVideos
     val localCount = (localState as? Loadable.Ready)?.value?.size ?: 0
+    val visibleFavorites = prefs.favorites
+    val visibleHistory = prefs.history
 
     PullToRefreshBox(
         isRefreshing = tab == 0 && vm.localRefreshing,
@@ -206,10 +213,10 @@ fun LibraryScreen(
                     onPlay = onPlayLocal,
                 )
 
-                1 -> favoritesSection(prefs.favorites, onOpen)
+                1 -> favoritesSection(visibleFavorites, onOpen)
 
                 else -> historySection(
-                    history = prefs.history,
+                    history = visibleHistory,
                     onHistory = onHistory,
                     onClear = { vm.clearHistory() },
                 )
@@ -517,7 +524,9 @@ private fun VideoThumb(uri: String, modifier: Modifier = Modifier) {
 private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(14.dp)
-    Pressable(onClick = onClick) {
+    val blocked = LocalFamilyMode.current && AdultContent.isAdult(entry.details)
+    val notice = LocalFamilyBlockedNotice.current
+    Pressable(onClick = { if (blocked) notice(entry.details.title) else onClick() }) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -538,8 +547,11 @@ private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
                         model = entry.details.poster,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (blocked) Modifier.blur(18.dp) else Modifier),
                     )
+                    if (blocked) FamilyMask()
                 } else {
                     Icon(
                         Icons.Rounded.Movie,
@@ -566,7 +578,7 @@ private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    entry.details.title,
+                    if (blocked) "Hidden by Family mode" else entry.details.title,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

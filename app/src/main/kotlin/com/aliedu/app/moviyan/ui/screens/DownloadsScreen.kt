@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.data.download.DownloadItem
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.components.EmptyState
@@ -65,8 +66,14 @@ import java.util.Locale
 @Composable
 fun DownloadsScreen(vm: MainViewModel) {
     val palette = LocalMoviyanPalette.current
-    val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val allDownloads by vm.downloads.collectAsStateWithLifecycle()
     val storage by vm.downloadStorage.collectAsStateWithLifecycle()
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val downloads = if (prefs.familyMode) {
+        allDownloads.filterNot { AdultContent.isAdult(it.entity.title) }
+    } else {
+        allDownloads
+    }
     var filter by remember { mutableIntStateOf(0) }
     val swipeThreshold = with(LocalDensity.current) { 56.dp.toPx() }
     var swipeTotal by remember { mutableFloatStateOf(0f) }

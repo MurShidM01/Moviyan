@@ -24,7 +24,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,7 +40,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,14 +47,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,6 +88,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.core.Connectivity
+import com.aliedu.app.moviyan.ui.components.FamilyModeDialog
+import com.aliedu.app.moviyan.ui.components.LocalFamilyBlockedNotice
+import com.aliedu.app.moviyan.ui.components.LocalFamilyMode
 import com.aliedu.app.moviyan.ui.components.UpdateDialog
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.state.UpdateState
@@ -102,7 +102,6 @@ import com.aliedu.app.moviyan.ui.screens.PlayerScreen
 import com.aliedu.app.moviyan.ui.screens.SearchScreen
 import com.aliedu.app.moviyan.ui.screens.SettingsScreen
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
-import com.aliedu.app.moviyan.ui.theme.FabShape
 import com.aliedu.app.moviyan.ui.theme.MoviyanTheme
 import com.aliedu.app.moviyan.ui.theme.onAccent
 import kotlinx.coroutines.delay
@@ -118,21 +117,30 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MainViewModel = viewModel()
             val prefs by vm.prefs.collectAsStateWithLifecycle()
+            var blockedTitle by remember { mutableStateOf<String?>(null) }
             MoviyanTheme(theme = prefs.theme) {
-                LaunchedEffect(Unit) { vm.checkForUpdates(force = true) }
-                var splashDone by remember { mutableStateOf(false) }
-                val update = vm.updateState
-                Box(Modifier.fillMaxSize()) {
-                    MoviyanRoot(vm)
-                    IntroSplash(vm) { splashDone = true }
-                }
-                if (splashDone && update is UpdateState.Available) {
-                    UpdateDialog(
-                        version = update.version,
-                        download = vm.updateDownload,
-                        onUpdate = { vm.startUpdateDownload() },
-                        onInstall = { vm.installUpdate() },
-                    )
+                CompositionLocalProvider(
+                    LocalFamilyMode provides prefs.familyMode,
+                    LocalFamilyBlockedNotice provides { blockedTitle = it },
+                ) {
+                    LaunchedEffect(Unit) { vm.checkForUpdates(force = true) }
+                    var splashDone by remember { mutableStateOf(false) }
+                    val update = vm.updateState
+                    Box(Modifier.fillMaxSize()) {
+                        MoviyanRoot(vm)
+                        IntroSplash(vm) { splashDone = true }
+                    }
+                    if (splashDone && update is UpdateState.Available) {
+                        UpdateDialog(
+                            version = update.version,
+                            download = vm.updateDownload,
+                            onUpdate = { vm.startUpdateDownload() },
+                            onInstall = { vm.installUpdate() },
+                        )
+                    }
+                    blockedTitle?.let { title ->
+                        FamilyModeDialog(title) { blockedTitle = null }
+                    }
                 }
             }
         }

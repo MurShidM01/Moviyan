@@ -34,19 +34,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.scale
@@ -61,12 +67,23 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.MediaType
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.hairline
 import com.aliedu.app.moviyan.ui.theme.onAccent
+
+/** True while Family mode is on; adult artwork is blurred and cannot be opened. */
+val LocalFamilyMode = compositionLocalOf { false }
+
+/** Shows the plain "Family mode is on" dialog for a blocked title. */
+val LocalFamilyBlockedNotice = staticCompositionLocalOf<(String) -> Unit> { {} }
+
+@Composable
+internal fun familyBlocked(title: String?): Boolean =
+    LocalFamilyMode.current && AdultContent.isAdult(title)
 
 /* ------------------------------------------------------------------ */
 /*  Interaction                                                        */
@@ -197,8 +214,10 @@ fun PosterCard(
     compact: Boolean = false,
 ) {
     val shape = MaterialTheme.shapes.medium
+    val blocked = familyBlocked(item.title)
+    val notice = LocalFamilyBlockedNotice.current
     Column(modifier = if (fillWidth) modifier.fillMaxWidth() else modifier.width(width)) {
-        Pressable(onClick = onClick) {
+        Pressable(onClick = { if (blocked) notice(item.title) else onClick() }) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -210,9 +229,11 @@ fun PosterCard(
                 if (!item.poster.isNullOrBlank()) {
                     AsyncImage(
                         model = item.poster,
-                        contentDescription = item.title,
+                        contentDescription = if (blocked) null else item.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (blocked) Modifier.blur(24.dp) else Modifier),
                     )
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -291,15 +312,19 @@ fun PosterCard(
                         )
                     }
                 }
+
+                if (blocked) FamilyMask()
             }
         }
 
         if (showTitle) {
             Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
             Text(
-                item.title,
+                if (blocked) "Hidden by Family mode" else item.title,
                 style = if (compact) MaterialTheme.typography.labelLarge
                 else MaterialTheme.typography.titleSmall,
+                color = if (blocked) MaterialTheme.colorScheme.onSurfaceVariant
+                else LocalContentColor.current,
                 maxLines = if (compact) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -331,7 +356,12 @@ fun WideCard(
     height: Dp = 120.dp,
 ) {
     val shape = MaterialTheme.shapes.large
-    Pressable(onClick = onClick, modifier = modifier.width(width)) {
+    val blocked = familyBlocked(title)
+    val notice = LocalFamilyBlockedNotice.current
+    Pressable(
+        onClick = { if (blocked) notice(title) else onClick() },
+        modifier = modifier.width(width),
+    ) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -343,9 +373,11 @@ fun WideCard(
             if (!poster.isNullOrBlank()) {
                 AsyncImage(
                     model = poster,
-                    contentDescription = title,
+                    contentDescription = if (blocked) null else title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (blocked) Modifier.blur(24.dp) else Modifier),
                 )
             }
             Box(
@@ -369,9 +401,11 @@ fun WideCard(
             ) {
                 Icon(Icons.Rounded.Movie, null, tint = Color.White, modifier = Modifier.size(15.dp))
             }
+            if (blocked) FamilyMask()
+
             Column(Modifier.align(Alignment.BottomStart).padding(11.dp)) {
                 Text(
-                    title,
+                    if (blocked) "Hidden by Family mode" else title,
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White,
                     maxLines = 1,
@@ -838,4 +872,53 @@ fun Segmented(
             }
         }
     }
+}
+
+/** Covers blocked artwork with a scrim and a lock, so nothing readable survives. */
+@Composable
+fun FamilyMask() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Family mode",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.92f),
+            )
+        }
+    }
+}
+
+/** The one message a blocked tap gets: no code, no provider name, no drama. */
+@Composable
+fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("Family mode is on") },
+        text = {
+            Text(
+                "\u201C$title\u201D is hidden while Family mode is on. " +
+                    "You can turn it off in Settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("OK", color = LocalMoviyanPalette.current.accent)
+            }
+        },
+    )
 }

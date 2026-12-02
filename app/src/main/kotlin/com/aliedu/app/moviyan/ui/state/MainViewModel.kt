@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.MoviyanApplication
+import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.core.ErrorText
 import com.aliedu.app.moviyan.core.UpdateInstaller
 import com.aliedu.app.moviyan.core.Updates
@@ -48,6 +49,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+private const val FAMILY_BLOCKED = "Family mode is on — this title is hidden"
 
 sealed interface Loadable<out T> {
     data object Idle : Loadable<Nothing>
@@ -116,6 +119,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var downloadNotice by mutableStateOf<String?>(null)
         private set
+    var downloadBusy by mutableStateOf(false)
+        private set
+    /** Where the selected episode stopped last time, so details can offer Resume. */
+    var resumePoint by mutableStateOf<ResumeEntry?>(null)
+        private set
+    /** Set when the viewer tapped Resume, so the player seeks without asking. */
+    var startFromResume by mutableStateOf(false)
+        private set
     var searchProviders by mutableStateOf(
         setOf(
             ProviderKind.MOVIEBOX,
@@ -130,6 +141,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
     private var releasesJob: Job? = null
+    private var resumeJob: Job? = null
+    private var downloadBatchJob: Job? = null
     private var lastHomeAttempt = 0L
     private var lastDetailsId: MediaId? = null
 
@@ -190,6 +203,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: bundle.releases.firstOrNull()
     }
 
+    /** Family mode refuses to open or play an adult title, wherever it was tapped. */
+    private fun blocked(d: MediaDetails): Boolean =
+        prefs.value.familyMode && AdultContent.isAdult(d)
+
+    fun setFamilyMode(enabled: Boolean) = viewModelScope.launch {
+        store.setFamilyMode(enabled)
+        if (!enabled) return@launch
+        // Turning it on should take effect right away, not on the next visit.
+        loadHome(force = true)
+        if (searchQuery.trim().length >= 2) updateQuery(searchQuery, immediate = true)
+        val d = (details as? Loadable.Ready)?.value
+        if (d != null && AdultContent.isAdult(d)) details = Loadable.Failed(FAMILY_BLOCKED)
+    }
+
     fun updateQuery(query: String, immediate: Boolean = false) {
         searchQuery = query
         searchJob?.cancel()
@@ -239,9 +266,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         detailsJob?.cancel()
         details = Loadable.Loading
         releases = Loadable.Idle
+        resumePoint = null
         detailsJob = viewModelScope.launch {
             runCatching { repo.details(id) }
                 .onSuccess { d ->
+                    if (blocked(d)) {
+                        details = Loadable.Failed(FAMILY_BLOCKED)
+                        return@onSuccess
+                    }
                     details = Loadable.Ready(d)
                     val season = d.seasons.firstOrNull()?.number ?: 1
                     val episode = d.seasons.firstOrNull()?.episodes?.firstOrNull()?.number ?: 1
@@ -268,6 +300,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun loadReleases(d: MediaDetails, season: Int, episode: Int) {
         releasesJob?.cancel()
         releases = Loadable.Loading
+        resumeJob?.cancel()
+        resumeJob = viewModelScope.launch {
+            resumePoint = runCatching {
+                container.library.resumeFor(resumeKey(d.id, season, episode))
+            }.getOrNull()
+        }
         releasesJob = viewModelScope.launch {
             val bundle = repo.releases(d, season, episode, activeKinds())
             releases = if (bundle.releases.isEmpty()) {
@@ -278,9 +316,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun play(d: MediaDetails, release: Release) {
+    private fun resumeKey(id: MediaId, season: Int, episode: Int): String =
+        "${id.key}:s${season}e${episode}"
+
+    fun play(d: MediaDetails, release: Release, resume: Boolean = false) {
+        if (blocked(d)) {
+            resolveError = FAMILY_BLOCKED
+            return
+        }
         val bundle = (releases as? Loadable.Ready)?.value?.releases.orEmpty()
         playbackReleases = bundle.ifEmpty { listOf(release) }
+        startFromResume = resume
         viewModelScope.launch {
             resolvingRelease = release
             resolveError = null
@@ -307,6 +353,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             resolvingRelease = Release(provider = details.id.provider, filename = "next")
+            startFromResume = false
             val bundle = repo.releases(details, targetSeason, targetEpisode, activeKinds())
             val best = bestRelease(bundle)
             if (best == null) {
@@ -333,6 +380,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playback = null
         playbackSource = null
         playbackReleases = emptyList()
+        startFromResume = false
+        // Coming back from the player, the title has new progress: refresh the
+        // ring so the details screen offers Resume straight away.
+        val d = (details as? Loadable.Ready)?.value ?: return
+        resumeJob?.cancel()
+        resumeJob = viewModelScope.launch {
+            resumePoint = runCatching {
+                container.library.resumeFor(resumeKey(d.id, selectedSeason, selectedEpisode))
+            }.getOrNull()
+        }
+    }
+
+    /** The player calls this once it has honoured (or skipped) the resume jump. */
+    fun clearResumeIntent() {
+        startFromResume = false
     }
 
     /* ------------------------- local videos ------------------------- */
@@ -340,6 +402,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun loadLocalVideos(force: Boolean = false) {
         if (localVideos is Loadable.Loading) return
         if (!force && localVideos is Loadable.Ready) return
+        // A rescan while a list is already on screen keeps that list (and the
+        // viewer's scroll position) instead of blanking it to a spinner.
+        if (force && localVideos is Loadable.Ready) {
+            rescanLocalVideos()
+            return
+        }
         viewModelScope.launch {
             localVideos = Loadable.Loading
             localVideos = runCatching { LocalVideos.query(getApplication()) }
@@ -508,32 +576,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /* --------------------------- downloads --------------------------- */
 
-    fun download(d: MediaDetails, release: Release) {
-        viewModelScope.launch {
-            downloadNotice = "Resolving source…"
-            val source = runCatching { repo.resolve(release, d) }.getOrNull()
-            if (source == null) {
-                downloadNotice = "This mirror could not be resolved"
-                clearNoticeLater()
-                return@launch
+    /**
+     * Queues every chosen mirror for the current title. Each one is resolved
+     * and probed first, so a dead link is skipped instead of failing later.
+     */
+    fun downloadReleases(d: MediaDetails, releases: List<Release>) {
+        if (releases.isEmpty()) return
+        if (blocked(d)) {
+            downloadNotice = FAMILY_BLOCKED
+            clearNoticeLater()
+            return
+        }
+        downloadBatchJob?.cancel()
+        downloadBatchJob = viewModelScope.launch {
+            downloadBusy = true
+            val targets = releases.distinctBy { "${it.provider}:${it.filename}" }
+            var added = 0
+            targets.forEachIndexed { index, release ->
+                downloadNotice = "Adding ${index + 1} of ${targets.size}…"
+                if (queueDownload(d, release)) added++
             }
-            if (!container.downloads.isDownloadable(source.url, source.headers)) {
-                downloadNotice = "This link only streams — pick a direct download instead"
-                clearNoticeLater()
-                return@launch
-            }
-            val ok = runCatching { container.downloads.enqueue(d, release, source) }.getOrDefault(false)
-            downloadNotice = if (ok) {
-                "Download started · ${release.quality ?: "HD"}"
-            } else {
-                "Could not start this download"
+            downloadBusy = false
+            downloadNotice = when {
+                added == 0 -> "None of these sources could be downloaded"
+                added == 1 -> "Download added"
+                else -> "$added downloads added"
             }
             clearNoticeLater()
         }
     }
 
-    fun pauseDownload(id: String) = container.downloads.pause(id)
+    /**
+     * Queues one file per selected episode, picking the chosen qualities. Used
+     * by the series sheet where a run of episodes is marked at once.
+     */
+    fun downloadEpisodes(
+        d: MediaDetails,
+        season: Int,
+        episodes: List<Int>,
+        qualities: Set<String>,
+    ) {
+        if (episodes.isEmpty()) return
+        if (blocked(d)) {
+            downloadNotice = FAMILY_BLOCKED
+            clearNoticeLater()
+            return
+        }
+        downloadBatchJob?.cancel()
+        downloadBatchJob = viewModelScope.launch {
+            downloadBusy = true
+            val ordered = episodes.distinct().sorted()
+            var added = 0
+            ordered.forEachIndexed { index, episode ->
+                downloadNotice = "Adding ${index + 1} of ${ordered.size}…"
+                val bundle = runCatching {
+                    repo.releases(d, season, episode, activeKinds())
+                }.getOrNull() ?: return@forEachIndexed
+                val picks = if (qualities.isEmpty()) {
+                    listOfNotNull(bestRelease(bundle))
+                } else {
+                    qualities.mapNotNull { wanted ->
+                        bundle.releases.firstOrNull { it.quality?.equals(wanted, true) == true }
+                    }.ifEmpty { listOfNotNull(bestRelease(bundle)) }
+                }
+                picks.forEach { release -> if (queueDownload(d, release)) added++ }
+            }
+            downloadBusy = false
+            downloadNotice = when {
+                added == 0 -> "None of these sources could be downloaded"
+                added == 1 -> "Download added"
+                else -> "$added downloads added"
+            }
+            clearNoticeLater()
+        }
+    }
 
+    private suspend fun queueDownload(d: MediaDetails, release: Release): Boolean {
+        val source = runCatching { repo.resolve(release, d) }.getOrNull() ?: return false
+        if (!container.downloads.isDownloadable(source.url, source.headers)) return false
+        return runCatching { container.downloads.enqueue(d, release, source) }.getOrDefault(false)
+    }
+
+    fun pauseDownload(id: String) = container.downloads.pause(id)
     fun resumeDownload(id: String) = container.downloads.resume(id)
 
     fun cancelDownload(id: String) = container.downloads.cancel(id)

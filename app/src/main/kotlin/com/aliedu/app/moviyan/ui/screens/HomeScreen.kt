@@ -27,7 +27,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
@@ -43,13 +42,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -57,6 +56,7 @@ import coil3.compose.AsyncImage
 import com.aliedu.app.moviyan.data.prefs.HistoryEntry
 import com.aliedu.app.moviyan.data.prefs.Prefs
 import com.aliedu.app.moviyan.data.model.CatalogItem
+import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.data.model.HomeRow
 import com.aliedu.app.moviyan.data.model.MediaType
 import com.aliedu.app.moviyan.ui.state.Loadable
@@ -64,11 +64,12 @@ import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.components.AccentButton
 import com.aliedu.app.moviyan.ui.components.AccentDot
 import com.aliedu.app.moviyan.ui.components.ErrorState
-import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.GhostButton
 import com.aliedu.app.moviyan.ui.components.SkeletonBox
+import com.aliedu.app.moviyan.ui.components.FamilyMask
+import com.aliedu.app.moviyan.ui.components.LocalFamilyBlockedNotice
+import com.aliedu.app.moviyan.ui.components.LocalFamilyMode
 import com.aliedu.app.moviyan.ui.components.PosterCard
-import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.SectionHead
 import com.aliedu.app.moviyan.ui.components.WideCard
 import com.aliedu.app.moviyan.ui.theme.FabShape
@@ -92,6 +93,7 @@ fun HomeScreen(
     val state = vm.home
     val rows = (state as? Loadable.Ready)?.value.orEmpty()
     val featured = rows.flatMap { it.items }.distinctBy { it.id.key }.take(7)
+    val recent = prefs.history
     Box(
         Modifier
             .fillMaxSize()
@@ -405,6 +407,8 @@ private fun HeroCarousel(items: List<CatalogItem>, onOpen: (CatalogItem) -> Unit
 private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(26.dp)
+    val blocked = LocalFamilyMode.current && AdultContent.isAdult(item)
+    val notice = LocalFamilyBlockedNotice.current
     Box(
         Modifier
             .fillMaxWidth()
@@ -417,11 +421,14 @@ private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
         if (!art.isNullOrBlank()) {
             AsyncImage(
                 model = art,
-                contentDescription = item.title,
+                contentDescription = if (blocked) null else item.title,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (blocked) Modifier.blur(28.dp) else Modifier),
             )
         }
+        if (blocked) FamilyMask()
         Box(
             Modifier
                 .fillMaxSize()
@@ -479,7 +486,7 @@ private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
                 .padding(20.dp)
         ) {
             Text(
-                item.title,
+                if (blocked) "Hidden by Family mode" else item.title,
                 style = MaterialTheme.typography.displaySmall,
                 color = Color.White,
                 maxLines = 2,
@@ -509,9 +516,17 @@ private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AccentButton("Play now", Icons.Rounded.PlayArrow, onClick = { onOpen(item) })
+                AccentButton(
+                    "Play now",
+                    Icons.Rounded.PlayArrow,
+                    onClick = { if (blocked) notice(item.title) else onOpen(item) },
+                )
                 Spacer(Modifier.width(9.dp))
-                GhostButton("Details", onClick = { onOpen(item) }, tint = Color.White)
+                GhostButton(
+                    "Details",
+                    onClick = { if (blocked) notice(item.title) else onOpen(item) },
+                    tint = Color.White,
+                )
             }
         }
     }
