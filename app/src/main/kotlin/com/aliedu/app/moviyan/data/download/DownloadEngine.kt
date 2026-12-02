@@ -17,6 +17,7 @@ import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.Subtitle
 import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.HttpStatusException
+import com.aliedu.app.moviyan.core.Net
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -109,8 +110,29 @@ class DownloadEngine(
         return DIRECT_EXTENSIONS.any { path.endsWith(it) }
     }
 
+    /**
+     * A mirror can be downloaded when the URL names a video file, or when the
+     * server says the body is one. Several 4KHDHub mirrors hide the file behind
+     * an API path such as `/api/file/<id>`, so the extension alone says nothing.
+     */
+    suspend fun isDownloadable(url: String, headers: List<Header> = emptyList()): Boolean {
+        if (isDirectFile(url)) return true
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        if (STREAM_EXTENSIONS.any { path.endsWith(it) }) return false
+
+        val probe = runCatching {
+            CronetNet.probeResponse(url, headers.associate { it.name to it.value }, Net.BROWSER_UA)
+        }.getOrNull() ?: return false
+        if (probe.code !in 200..299) return false
+
+        val type = probe.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (type.startsWith("video/") || type in OCTET_STREAMS) return true
+
+        val disposition = probe.header("Content-Disposition").orEmpty().lowercase()
+        return disposition.contains("attachment") && DIRECT_EXTENSIONS.any { disposition.contains(it) }
+    }
+
     suspend fun enqueue(details: MediaDetails, release: Release, source: PlaybackSource): Boolean {
-        if (!isDirectFile(source.url)) return false
         val season = release.season ?: 0
         val episode = release.episode ?: 0
         val id = buildString {
@@ -122,7 +144,7 @@ class DownloadEngine(
         val existing = dao.get(id)
         if (existing != null && existing.status != DownloadStatus.FAILED) return true
 
-        val ext = extensionOf(source.url)
+        val ext = extensionOf(source)
         val name = relativePathFor(details, release, ext)
         val file = File(storageDir(), name)
         file.parentFile?.mkdirs()
@@ -352,10 +374,20 @@ class DownloadEngine(
         return total.toLongOrNull()
     }
 
-    private fun extensionOf(url: String): String {
-        val path = url.substringBefore('?').substringBefore('#')
-        val ext = path.substringAfterLast('.', "").lowercase()
-        return if (ext.length in 2..4) ".$ext" else ".mp4"
+    private fun extensionOf(source: PlaybackSource): String {
+        val path = source.url.substringBefore('?').substringBefore('#').lowercase()
+        if (DIRECT_EXTENSIONS.any { path.endsWith(it) }) return path.substringAfterLast('.')
+            .let { ".$it" }
+        // Mirrors that hide the file behind an API path still tell us what it is
+        // through Content-Type, so the saved file keeps a matching suffix.
+        return when (source.mimeHint?.lowercase()) {
+            "video/x-matroska" -> ".mkv"
+            "video/webm" -> ".webm"
+            "video/quicktime" -> ".mov"
+            "video/x-msvideo" -> ".avi"
+            "video/mp2t" -> ".ts"
+            else -> ".mp4"
+        }
     }
 
     /**
@@ -387,6 +419,12 @@ class DownloadEngine(
 
     companion object {
         private val DIRECT_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts")
+        private val STREAM_EXTENSIONS = listOf(".m3u8", ".mpd")
+        private val OCTET_STREAMS = setOf(
+            "application/octet-stream",
+            "binary/octet-stream",
+            "application/x-matroska",
+        )
     }
 }
 

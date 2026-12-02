@@ -176,9 +176,14 @@ class FourKHdHubProvider : Provider {
                 val headerMap = headers.associate { it.name to it.value }
                 // Never pull the body here: a ranged probe answers with headers
                 // only, so resolving a 2 GB mirror no longer downloads the film.
-                val code = runCatching { CronetNet.probe(candidate, headerMap) }.getOrDefault(-1)
-                if (code in 200..399) {
-                    return@withContext PlaybackSource(candidate, headers, emptyList(), label)
+                val probe = runCatching { CronetNet.probeResponse(candidate, headerMap) }.getOrNull()
+                if (probe != null && probe.code in 200..399) {
+                    return@withContext PlaybackSource(
+                        url = candidate,
+                        headers = headers,
+                        label = label,
+                        mimeHint = probe.header("Content-Type")?.substringBefore(';')?.trim(),
+                    )
                 }
             }
         }

@@ -517,8 +517,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 clearNoticeLater()
                 return@launch
             }
-            if (!container.downloads.isDirectFile(source.url)) {
-                downloadNotice = "This mirror streams only — pick a direct file"
+            if (!container.downloads.isDownloadable(source.url, source.headers)) {
+                downloadNotice = "This link only streams — pick a direct download instead"
                 clearNoticeLater()
                 return@launch
             }

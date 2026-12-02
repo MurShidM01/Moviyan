@@ -161,15 +161,28 @@ object CronetNet {
         headers: Map<String, String> = emptyMap(),
         userAgent: String? = null,
         timeoutMs: Long = 12_000,
-    ): Int = withTimeoutOrNull(timeoutMs) {
-        val cronet = engine ?: return@withTimeoutOrNull -1
+    ): Int = probeResponse(url, headers, userAgent, timeoutMs)?.code ?: -1
+
+    /** Same probe, but keeps the response headers so callers can inspect them. */
+    suspend fun probeResponse(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        userAgent: String? = null,
+        timeoutMs: Long = 12_000,
+    ): Probe? = withTimeoutOrNull(timeoutMs) {
+        val cronet = engine ?: return@withTimeoutOrNull null
         suspendCancellableCoroutine { cont ->
             var settled = false
 
-            fun settle(code: Int) {
+            fun probeOf(info: UrlResponseInfo): Probe = Probe(
+                code = info.httpStatusCode,
+                headers = info.allHeaders.mapValues { it.value.firstOrNull().orEmpty() },
+            )
+
+            fun settle(probe: Probe) {
                 if (!settled) {
                     settled = true
-                    cont.resume(code)
+                    cont.resume(probe)
                 }
             }
 
@@ -183,7 +196,7 @@ object CronetNet {
                 }
 
                 override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
-                    settle(info.httpStatusCode)
+                    settle(probeOf(info))
                     request.cancel()
                 }
 
@@ -196,7 +209,7 @@ object CronetNet {
                 }
 
                 override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
-                    settle(info.httpStatusCode)
+                    settle(probeOf(info))
                 }
 
                 override fun onFailed(
@@ -211,7 +224,7 @@ object CronetNet {
                 }
 
                 override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
-                    settle(-1)
+                    settle(Probe(-1, emptyMap()))
                 }
             }
 
@@ -230,7 +243,7 @@ object CronetNet {
             cont.invokeOnCancellation { runCatching { request.cancel() } }
             request.start()
         }
-    } ?: -1
+    }
 
     /**
      * Streams [url] straight into [target], appending from [startOffset] so a
@@ -377,3 +390,9 @@ object CronetNet {
 
 /** Carries the HTTP status so callers can retry 429/503 instead of failing hard. */
 class HttpStatusException(val code: Int) : IOException("HTTP $code")
+
+/** Status and headers from a header-only probe; keys are as the server sent them. */
+data class Probe(val code: Int, val headers: Map<String, String>) {
+    fun header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, true) }?.value
+}
