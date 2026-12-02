@@ -311,9 +311,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             if (!checked && duration > 0) {
                 checked = true
                 val saved = vm.resumePosition(resumeKey)
-                val jumpable = saved != null &&
-                    saved.positionMs > 8_000 && saved.positionMs < duration - 10_000
-                if (jumpable && saved != null) {
+                if (saved != null && saved.positionMs > 8_000 && saved.positionMs < duration - 10_000) {
                     // Tapping Resume on the details screen means jump straight
                     // in; the prompt is only for people who press play.
                     if (vm.startFromResume) player.seekTo(saved.positionMs) else resumeAt = saved.positionMs
