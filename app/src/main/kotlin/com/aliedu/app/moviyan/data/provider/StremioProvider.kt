@@ -94,9 +94,11 @@ class StremioProvider : Provider {
 
     override suspend fun releases(id: String, season: Int, episode: Int): List<Release> {
         val clean = id.substringAfter(':').takeIf { id.substringBefore(':') in listOf("movie", "series", "tv", "anime", "other") } ?: id
-        val isSeries = id.startsWith("series:") || id.startsWith("tv:") || episode > 0
+        // A film still arrives with season/episode 1 from the details screen, so
+        // the id prefix decides what this is, never the episode number.
+        val isSeries = id.startsWith("series:") || id.startsWith("tv:") || id.startsWith("anime:")
         val type = if (isSeries) "series" else "movie"
-        val streamId = if (isSeries && episode > 0) "$clean:$season:$episode" else clean
+        val streamId = if (isSeries && season > 0 && episode > 0) "$clean:$season:$episode" else clean
 
         val addons = addons().filter { it.providesStream }
         if (addons.isEmpty()) return emptyList()
@@ -109,7 +111,9 @@ class StremioProvider : Provider {
                         val raw = Net.getText("$base/stream/$type/$streamId.json")
                         val payload = Net.json.parseToJsonElement(raw)
                         val streams = if (payload is kotlinx.serialization.json.JsonArray) payload else payload.array("streams")
-                        streams.mapNotNull { stream -> parseStream(addon.name, stream, season, episode) }
+                        streams.mapNotNull { stream ->
+                            parseStream(addon.name, stream, season, episode, isSeries)
+                        }
                     }.getOrDefault(emptyList())
                 }
             }.awaitAll().flatten()
@@ -170,14 +174,20 @@ class StremioProvider : Provider {
         )
     }
 
-    private fun parseStream(addonName: String, stream: JsonElement, season: Int, episode: Int): Release? {
+    private fun parseStream(
+        addonName: String,
+        stream: JsonElement,
+        season: Int,
+        episode: Int,
+        isSeries: Boolean,
+    ): Release? {
         val url = stream.str("url")?.trim()?.takeIf { it.startsWith("http") } ?: return null
         val name = stream.str("name").orEmpty()
         val title = stream.str("title").orEmpty()
         val description = stream.str("description").orEmpty()
         val combined = "$name $title $description"
 
-        if (season > 0 && episode > 0) {
+        if (isSeries && season > 0 && episode > 0) {
             Text.seasonEpisode(combined)?.let { (s, e) ->
                 if (s != season || e != episode) return null
             }
@@ -204,8 +214,8 @@ class StremioProvider : Provider {
             codec = codec,
             language = language,
             sizeBytes = size,
-            season = season.takeIf { it > 0 },
-            episode = episode.takeIf { it > 0 },
+            season = season.takeIf { isSeries && it > 0 },
+            episode = episode.takeIf { isSeries && it > 0 },
             mirrors = listOf(SourceMirror(label, url, filtered, direct = true)),
             subtitle = stream.array("subtitles").firstOrNull()?.str("url"),
         )
