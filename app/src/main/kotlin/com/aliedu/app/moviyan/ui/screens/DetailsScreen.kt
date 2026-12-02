@@ -1,10 +1,10 @@
 package com.aliedu.app.moviyan.ui.screens
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,7 +62,7 @@ import com.aliedu.app.moviyan.data.model.ReleaseBundle
 import com.aliedu.app.moviyan.data.model.formatSize
 import com.aliedu.app.moviyan.ui.state.Loadable
 import com.aliedu.app.moviyan.ui.state.MainViewModel
-import com.aliedu.app.moviyan.ui.components.AccentButton
+import com.aliedu.app.moviyan.ui.components.DownloadSheet
 import com.aliedu.app.moviyan.ui.components.AccentDot
 import com.aliedu.app.moviyan.ui.components.CircleAction
 import com.aliedu.app.moviyan.ui.components.ErrorState
@@ -69,10 +71,10 @@ import com.aliedu.app.moviyan.ui.components.Hairline
 import com.aliedu.app.moviyan.ui.components.LabelValue
 import com.aliedu.app.moviyan.ui.components.LoadingState
 import com.aliedu.app.moviyan.ui.components.SkeletonBox
-import com.aliedu.app.moviyan.ui.components.MetaChip
 import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.SelectChip
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
+import com.aliedu.app.moviyan.ui.theme.FabShape
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
 
@@ -100,80 +102,180 @@ fun DetailsScreen(vm: MainViewModel, onBack: () -> Unit) {
             val d = state.value
             val favorite = prefs.favorites.any { it.id.key == d.id.key }
             var expanded by remember(d.id.key) { mutableStateOf(false) }
+            var downloadSheet by remember(d.id.key) { mutableStateOf(false) }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(bottom = 28.dp),
-            ) {
-                item { Backdrop(d, favorite, onBack) { vm.toggleFavorite(vm.toCatalog(d)) } }
+            val bundle = (vm.releases as? Loadable.Ready<ReleaseBundle>)?.value
+            val resume = vm.resumePoint?.takeIf { it.durationMs > 0 && it.positionMs > 8_000 }
+            val season = d.seasons.firstOrNull { it.number == vm.selectedSeason } ?: d.seasons.firstOrNull()
 
-                item {
-                    Row(
-                        Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AccentButton(
-                            text = if (vm.resolvingRelease != null) "Resolving" else "Play now",
-                            icon = Icons.Rounded.PlayArrow,
-                            loading = vm.resolvingRelease != null,
-                            onClick = {
-                                val bundle = (vm.releases as? Loadable.Ready<ReleaseBundle>)?.value
-                                bundle?.let { vm.bestRelease(it) }?.let { vm.play(d, it) }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        CircleAction(
-                            icon = if (favorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            onClick = { vm.toggleFavorite(vm.toCatalog(d)) },
-                            size = 46.dp,
-                            iconSize = 20.dp,
-                            tint = if (favorite) LocalMoviyanPalette.current.accent else null,
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(bottom = 120.dp),
+                ) {
+                    item { Backdrop(d, favorite, onBack) { vm.toggleFavorite(vm.toCatalog(d)) } }
+
+                    item {
+                        DownloadAction(
+                            enabled = !bundle?.releases.isNullOrEmpty(),
+                            onClick = { downloadSheet = true },
                         )
                     }
-                }
 
-                if (!d.description.isNullOrBlank()) {
-                    item {
-                        Column(Modifier.padding(horizontal = 20.dp)) {
-                            Eyebrow("Overview", color = LocalMoviyanPalette.current.accent)
-                            Spacer(Modifier.height(8.dp))
+                    if (resume != null) {
+                        item {
                             Text(
-                                d.description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .animateContentSize()
-                                    .clickable { expanded = !expanded },
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                if (expanded) "Show less" else "Read more",
+                                "Resume from ${positionText(resume.positionMs)}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = LocalMoviyanPalette.current.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { expanded = !expanded }
-                                    .padding(vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 0.dp),
                             )
-                            Spacer(Modifier.height(18.dp))
                         }
                     }
+
+                    if (!d.description.isNullOrBlank()) {
+                        item {
+                            Column(Modifier.padding(horizontal = 20.dp)) {
+                                Eyebrow("Overview", color = LocalMoviyanPalette.current.accent)
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    d.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .animateContentSize()
+                                        .clickable { expanded = !expanded },
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    if (expanded) "Show less" else "Read more",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LocalMoviyanPalette.current.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { expanded = !expanded }
+                                        .padding(vertical = 2.dp),
+                                )
+                                Spacer(Modifier.height(18.dp))
+                            }
+                        }
+                    }
+
+                    item { InfoBlock(d) }
+
+                    if (d.isSeries && d.seasons.isNotEmpty()) {
+                        item { EpisodeBlock(vm, d) }
+                    }
+
+                    item { SourcesBlock(vm, d) }
                 }
 
-                item { InfoBlock(d) }
-
-                if (d.isSeries && d.seasons.isNotEmpty()) {
-                    item { EpisodeBlock(vm, d) }
+                FloatingActionButton(
+                    onClick = {
+                        bundle?.let { vm.bestRelease(it) }?.let {
+                            vm.play(d, it, resume = resume != null)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 20.dp, bottom = 24.dp),
+                    shape = FabShape,
+                    containerColor = LocalMoviyanPalette.current.accent,
+                    contentColor = LocalMoviyanPalette.current.onAccent,
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 8.dp,
+                        pressedElevation = 3.dp,
+                        focusedElevation = 8.dp,
+                        hoveredElevation = 10.dp,
+                    ),
+                ) {
+                    if (vm.resolvingRelease != null) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = LocalMoviyanPalette.current.onAccent,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Rounded.PlayArrow,
+                            contentDescription = if (resume != null) "Resume" else "Play",
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
                 }
 
-                item { SourcesBlock(vm, d) }
+                if (downloadSheet) {
+                    DownloadSheet(
+                        heading = d.title,
+                        isSeries = d.isSeries && !season?.episodes.isNullOrEmpty(),
+                        season = vm.selectedSeason,
+                        episodes = season?.episodes?.map { it.number }.orEmpty(),
+                        currentEpisode = vm.selectedEpisode,
+                        releases = bundle?.releases.orEmpty(),
+                        busy = vm.downloadBusy,
+                        onDismiss = { downloadSheet = false },
+                        onDownloadReleases = {
+                            vm.downloadReleases(d, it)
+                            downloadSheet = false
+                        },
+                        onDownloadEpisodes = { s, eps, qualities ->
+                            vm.downloadEpisodes(d, s, eps, qualities)
+                            downloadSheet = false
+                        },
+                    )
+                }
             }
         }
+    }
+}
+
+/** 24:13 for short films, 1:02:11 for long ones. */
+private fun positionText(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val seconds = total % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun DownloadAction(enabled: Boolean, onClick: () -> Unit) {
+    val palette = LocalMoviyanPalette.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .height(56.dp)
+            .clip(FabShape)
+            .background(palette.accent.copy(alpha = if (enabled) 1f else 0.38f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            Icons.Rounded.Download,
+            contentDescription = null,
+            modifier = Modifier.size(19.dp),
+            tint = palette.onAccent,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "Download now",
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.onAccent,
+        )
     }
 }
 
@@ -454,15 +556,13 @@ private fun SourcesBlock(vm: MainViewModel, d: MediaDetails) {
                             )
                         }
                     }
-                    state.value.releases.take(24).forEachIndexed { index, release ->
+                    state.value.releases.take(24).forEach { release ->
                         SourceRow(
-                            index = index,
                             release = release,
                             resolving = vm.resolvingRelease?.let {
                                 it.resourceId == release.resourceId && it.filename == release.filename
                             } == true,
                             onPlay = { vm.play(d, release) },
-                            onDownload = { vm.download(d, release) },
                         )
                     }
                     if (state.value.failures.isNotEmpty()) {
@@ -486,11 +586,9 @@ private fun SourcesBlock(vm: MainViewModel, d: MediaDetails) {
 
 @Composable
 private fun SourceRow(
-    index: Int,
     release: Release,
     resolving: Boolean,
     onPlay: () -> Unit,
-    onDownload: () -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(15.dp)
@@ -535,11 +633,14 @@ private fun SourceRow(
             }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
+                // Long file names glide past instead of being cut with an
+                // ellipsis, so the whole quality and codec stay readable.
                 Text(
                     release.filename,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                 )
                 Spacer(Modifier.height(3.dp))
                 val meta = buildList {
@@ -554,37 +655,6 @@ private fun SourceRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, MaterialTheme.colorScheme.border, CircleShape)
-                    .clickable(onClick = onDownload),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Download,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, MaterialTheme.colorScheme.border, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(16.dp),
                 )
             }
         }

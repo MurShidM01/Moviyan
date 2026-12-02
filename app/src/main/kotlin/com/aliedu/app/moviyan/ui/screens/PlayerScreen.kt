@@ -311,9 +311,14 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             if (!checked && duration > 0) {
                 checked = true
                 val saved = vm.resumePosition(resumeKey)
-                if (saved != null && saved.positionMs > 8_000 && saved.positionMs < duration - 10_000) {
-                    resumeAt = saved.positionMs
+                val jumpable = saved != null &&
+                    saved.positionMs > 8_000 && saved.positionMs < duration - 10_000
+                if (jumpable && saved != null) {
+                    // Tapping Resume on the details screen means jump straight
+                    // in; the prompt is only for people who press play.
+                    if (vm.startFromResume) player.seekTo(saved.positionMs) else resumeAt = saved.positionMs
                 }
+                vm.clearResumeIntent()
             }
             delay(400)
         }
@@ -1421,7 +1426,7 @@ private fun TrackPanel(
                     Sheet.SPEED -> "Playback speed"
                     Sheet.SUBTITLE -> "Subtitles"
                     Sheet.AUDIO -> "Audio track"
-                    Sheet.QUALITY -> "Resolution"
+                    Sheet.QUALITY -> "Source"
                     Sheet.NONE -> ""
                 },
                 style = MaterialTheme.typography.headlineSmall,

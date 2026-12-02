@@ -1,0 +1,354 @@
+package com.aliedu.app.moviyan.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
+
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.aliedu.app.moviyan.data.model.Release
+import com.aliedu.app.moviyan.data.model.formatSize
+import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
+import com.aliedu.app.moviyan.ui.theme.onAccent
+
+/**
+ * Sheet behind the Download button on the details screen. A film lets you tick
+ * the mirrors you want; a series adds an episode grid and a quality filter, so
+ * a whole run of episodes can be queued in one go.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DownloadSheet(
+    heading: String,
+    isSeries: Boolean,
+    season: Int,
+    episodes: List<Int>,
+    currentEpisode: Int,
+    releases: List<Release>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onDownloadReleases: (List<Release>) -> Unit,
+    onDownloadEpisodes: (season: Int, episodes: List<Int>, qualities: Set<String>) -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    var chosenEpisodes by remember(season) { mutableStateOf(setOf(currentEpisode)) }
+    var chosenReleases by remember(releases) { mutableStateOf(emptySet<String>()) }
+    var chosenQualities by remember(releases) { mutableStateOf(emptySet<String>()) }
+
+    val qualities = remember(releases) {
+        releases.mapNotNull { it.quality?.takeIf { q -> q.isNotBlank() } }
+            .distinct()
+            .sortedByDescending { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+    }
+
+    val canConfirm = if (isSeries) chosenEpisodes.isNotEmpty() else chosenReleases.isNotEmpty()
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onDismiss)
+    ) {
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .navigationBarsPadding()
+                .clickable { }
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(width = 34.dp, height = 3.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f))
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Download", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                heading,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(16.dp))
+
+            Column(
+                Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (isSeries) {
+                    SectionHeader(
+                        label = "Episodes",
+                        action = if (chosenEpisodes.size == episodes.size) "Clear" else "Select all",
+                        onAction = {
+                            chosenEpisodes = if (chosenEpisodes.size == episodes.size) {
+                                emptySet()
+                            } else {
+                                episodes.toSet()
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        maxItemsInEachRow = 7,
+                    ) {
+                        episodes.forEach { number ->
+                            val selected = number in chosenEpisodes
+                            Box(
+                                Modifier
+                                    .size(width = 42.dp, height = 40.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        if (selected) palette.accent
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    )
+                                    .clickable {
+                                        chosenEpisodes = if (selected) {
+                                            chosenEpisodes - number
+                                        } else {
+                                            chosenEpisodes + number
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    number.toString(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (selected) palette.onAccent
+                                    else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    SectionHeader(label = "Quality", action = null, onAction = {})
+                    Spacer(Modifier.height(10.dp))
+                    if (qualities.isEmpty()) {
+                        Text(
+                            "Quality is chosen per episode; the best source is used.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            qualities.forEach { quality ->
+                                SelectChip(
+                                    text = quality,
+                                    selected = quality in chosenQualities,
+                                    onClick = {
+                                        chosenQualities = if (quality in chosenQualities) {
+                                            chosenQualities - quality
+                                        } else {
+                                            chosenQualities + quality
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (chosenQualities.isEmpty()) "Best available is used for every episode."
+                            else "One file per selected quality, per episode.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                } else {
+                    SectionHeader(
+                        label = "Sources",
+                        action = if (chosenReleases.size == releases.size && releases.isNotEmpty()) "Clear" else "Select all",
+                        onAction = {
+                            chosenReleases = if (chosenReleases.size == releases.size) {
+                                emptySet()
+                            } else {
+                                releases.map { it.key }.toSet()
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (releases.isEmpty()) {
+                        Text(
+                            "No sources to download yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    releases.forEach { release ->
+                        val selected = release.key in chosenReleases
+                        ReleaseRow(
+                            release = release,
+                            selected = selected,
+                            onClick = {
+                                chosenReleases = if (selected) {
+                                    chosenReleases - release.key
+                                } else {
+                                    chosenReleases + release.key
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            AccentButton(
+                text = when {
+                    busy -> "Adding…"
+                    isSeries && chosenEpisodes.size != 1 -> "Download ${chosenEpisodes.size} episodes"
+                    isSeries -> "Download episode ${chosenEpisodes.firstOrNull() ?: ""}"
+                    chosenReleases.size != 1 -> "Download ${chosenReleases.size} files"
+                    else -> "Download"
+                },
+                icon = Icons.Rounded.Download,
+                loading = busy,
+                onClick = {
+                    if (!canConfirm || busy) return@AccentButton
+                    if (isSeries) {
+                        onDownloadEpisodes(season, chosenEpisodes.toList(), chosenQualities)
+                    } else {
+                        onDownloadReleases(releases.filter { it.key in chosenReleases })
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(label: String, action: String?, onAction: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (action != null) {
+            Text(
+                action,
+                style = MaterialTheme.typography.labelMedium,
+                color = LocalMoviyanPalette.current.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit) {
+    val palette = LocalMoviyanPalette.current
+    val shape = RoundedCornerShape(15.dp)
+    Pressable(onClick = onClick) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    if (selected) palette.accent.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
+                )
+                .padding(11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) palette.accent
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = palette.onAccent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    release.quality ?: "${release.resolution}p",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                val meta = buildList {
+                    add(release.provider.short)
+                    release.codec?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    release.language?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    formatSize(release.sizeBytes)?.let { add(it) }
+                }.joinToString(" · ")
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private val Release.key: String get() = "${provider}:${filename}"
