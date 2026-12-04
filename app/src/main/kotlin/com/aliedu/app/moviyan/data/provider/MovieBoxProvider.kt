@@ -17,6 +17,9 @@ class MovieBoxProvider : Provider {
 
     override suspend fun home(page: Int): List<HomeRow> = api.home(page)
 
+    override suspend fun recommendations(id: String, page: Int): List<CatalogItem> =
+        api.recommendations(id, page)
+
     override suspend fun details(id: String): MediaDetails = api.details(id)
 
     override suspend fun releases(id: String, season: Int, episode: Int): List<Release> =

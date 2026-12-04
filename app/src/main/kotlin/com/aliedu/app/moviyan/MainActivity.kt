@@ -288,7 +288,14 @@ private fun MoviyanRoot(vm: MainViewModel) {
                         vm.openDetails(com.aliedu.app.moviyan.data.model.MediaId(provider, value))
                     }
                 }
-                DetailsScreen(vm) { nav.popBackStack() }
+                DetailsScreen(
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onOpen = { item ->
+                        vm.openDetails(item.id)
+                        nav.navigate("details/${encodeKey(item.id.key)}")
+                    },
+                )
             }
 
             composable("player") {

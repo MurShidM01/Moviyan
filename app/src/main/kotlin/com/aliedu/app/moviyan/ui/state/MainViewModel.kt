@@ -118,6 +118,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var details by mutableStateOf<Loadable<MediaDetails>>(Loadable.Idle)
         private set
+    /** "For You" titles shown below the detail page. */
+    var recommendations by mutableStateOf<Loadable<List<CatalogItem>>>(Loadable.Idle)
+        private set
     var releases by mutableStateOf<Loadable<ReleaseBundle>>(Loadable.Idle)
         private set
     var selectedSeason by mutableIntStateOf(1)
@@ -164,6 +167,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var homeJob: Job? = null
     private var homeLoadMoreJob: Job? = null
     private var detailsJob: Job? = null
+    private var recommendationsJob: Job? = null
     private var releasesJob: Job? = null
     private var playJob: Job? = null
     private var resumeJob: Job? = null
@@ -384,9 +388,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openDetails(id: MediaId) {
         lastDetailsId = id
         val current = (details as? Loadable.Ready)?.value
-        if (current?.id?.key == id.key) return
+        if (current?.id?.key == id.key) {
+            // Same title: keep the page as it is, but retry the "For You" row
+            // if it never arrived the first time.
+            if (recommendations !is Loadable.Ready) loadRecommendations(current)
+            return
+        }
         detailsJob?.cancel()
+        recommendationsJob?.cancel()
         details = Loadable.Loading
+        recommendations = Loadable.Idle
         releases = Loadable.Idle
         resumePoint = null
         detailsJob = viewModelScope.launch {
@@ -398,6 +409,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         return@onSuccess
                     }
                     details = Loadable.Ready(d)
+                    loadRecommendations(d)
                     val season = d.seasons.firstOrNull()?.number ?: 1
                     val episode = d.seasons.firstOrNull()?.episodes?.firstOrNull()?.number ?: 1
                     selectedSeason = season
@@ -418,6 +430,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         selectedEpisode = episode
         val d = (details as? Loadable.Ready)?.value ?: return
         loadReleases(d, season, episode)
+    }
+
+    /**
+     * Loads the "For You" shelf. A source without a recommendation feed, or a
+     * failed request, leaves the row hidden instead of showing an error on a
+     * page that already has everything else.
+     */
+    private fun loadRecommendations(d: MediaDetails) {
+        recommendationsJob?.cancel()
+        recommendations = Loadable.Loading
+        recommendationsJob = viewModelScope.launch {
+            val items = runCatchingCancellable { repo.recommendations(d) }
+                .getOrDefault(emptyList())
+            currentCoroutineContext().ensureActive()
+            // A newer detail page may have opened while this one was loading.
+            if ((details as? Loadable.Ready)?.value?.id?.key != d.id.key) return@launch
+            recommendations = Loadable.Ready(items)
+        }
     }
 
     fun loadReleases(d: MediaDetails, season: Int, episode: Int) {

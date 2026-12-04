@@ -112,6 +112,18 @@ class MediaRepository(private val store: Store) {
     suspend fun details(id: com.aliedu.app.moviyan.data.model.MediaId): MediaDetails =
         provider(id.provider).details(id.value)
 
+    /**
+     * "For You" titles for an opened detail page. The current title is removed
+     * so the recommendation row never offers the film the viewer is on.
+     */
+    suspend fun recommendations(details: MediaDetails, page: Int = 1): List<CatalogItem> {
+        val provider = provider(details.id.provider)
+        return runCatchingCancellable { provider.recommendations(details.id.value, page) }
+            .getOrDefault(emptyList())
+            .filter { it.id.key != details.id.key }
+            .distinctBy { it.id.key }
+    }
+
     suspend fun releases(
         details: MediaDetails,
         season: Int,

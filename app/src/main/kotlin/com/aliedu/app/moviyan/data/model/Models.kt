@@ -67,6 +67,8 @@ data class MediaDetails(
     val genres: List<String> = emptyList(),
     val seasons: List<Season> = emptyList(),
     val dubs: List<AudioTrack> = emptyList(),
+    /** Direct preview/trailer stream, when the provider offers one. */
+    val trailerUrl: String? = null,
 ) {
     val isSeries: Boolean get() = type == MediaType.SERIES || seasons.isNotEmpty()
 }

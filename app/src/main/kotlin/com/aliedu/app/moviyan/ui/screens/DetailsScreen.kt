@@ -1,8 +1,9 @@
 package com.aliedu.app.moviyan.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -10,16 +11,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,12 +34,14 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,21 +52,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.MediaDetails
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.ReleaseBundle
 import com.aliedu.app.moviyan.data.model.formatSize
-import com.aliedu.app.moviyan.ui.state.Loadable
-import com.aliedu.app.moviyan.ui.state.MainViewModel
+import com.aliedu.app.moviyan.data.prefs.ResumeEntry
 import com.aliedu.app.moviyan.ui.components.DownloadSheet
 import com.aliedu.app.moviyan.ui.components.AccentDot
 import com.aliedu.app.moviyan.ui.components.CircleAction
@@ -69,18 +71,26 @@ import com.aliedu.app.moviyan.ui.components.ErrorState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.Hairline
 import com.aliedu.app.moviyan.ui.components.LabelValue
-import com.aliedu.app.moviyan.ui.components.LoadingState
-import com.aliedu.app.moviyan.ui.components.SkeletonBox
+import com.aliedu.app.moviyan.ui.components.MiniPlayer
+import com.aliedu.app.moviyan.ui.components.PosterCard
 import com.aliedu.app.moviyan.ui.components.Pressable
+import com.aliedu.app.moviyan.ui.components.SectionHead
 import com.aliedu.app.moviyan.ui.components.SelectChip
-import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
+import com.aliedu.app.moviyan.ui.components.SkeletonBox
+import com.aliedu.app.moviyan.ui.state.Loadable
+import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.theme.FabShape
+import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
 import java.util.Locale
 
 @Composable
-fun DetailsScreen(vm: MainViewModel, onBack: () -> Unit) {
+fun DetailsScreen(
+    vm: MainViewModel,
+    onBack: () -> Unit,
+    onOpen: (CatalogItem) -> Unit,
+) {
     val state = vm.details
     val prefs by vm.prefs.collectAsStateWithLifecycle()
 
@@ -104,65 +114,50 @@ fun DetailsScreen(vm: MainViewModel, onBack: () -> Unit) {
             val favorite = prefs.favorites.any { it.id.key == d.id.key }
             var expanded by remember(d.id.key) { mutableStateOf(false) }
             var downloadSheet by remember(d.id.key) { mutableStateOf(false) }
+            var resourcesOpen by remember(d.id.key) { mutableStateOf(false) }
 
             val bundle = (vm.releases as? Loadable.Ready<ReleaseBundle>)?.value
             val resume = vm.resumePoint?.takeIf { it.durationMs > 0 && it.positionMs > 8_000 }
             val season = d.seasons.firstOrNull { it.number == vm.selectedSeason } ?: d.seasons.firstOrNull()
+            val hasReleases = !bundle?.releases.isNullOrEmpty()
+
+            val watch: () -> Unit = {
+                bundle?.let { vm.bestRelease(it) }?.let {
+                    vm.play(d, it, resume = resume != null)
+                }
+            }
 
             Box(Modifier.fillMaxSize()) {
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = 120.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 136.dp),
                 ) {
-                    item { Backdrop(d, favorite, onBack) { vm.toggleFavorite(vm.toCatalog(d)) } }
-
                     item {
-                        DownloadAction(
-                            enabled = !bundle?.releases.isNullOrEmpty(),
-                            onClick = { downloadSheet = true },
+                        MiniPlayer(
+                            url = d.trailerUrl,
+                            poster = d.poster,
+                            title = d.title,
+                            favorite = favorite,
+                            onBack = onBack,
+                            onFavorite = { vm.toggleFavorite(vm.toCatalog(d)) },
+                            onWatch = watch,
                         )
                     }
 
-                    if (resume != null) {
-                        item {
-                            Text(
-                                "Resume from ${positionText(resume.positionMs)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 0.dp),
-                            )
-                        }
+                    item { TitleBlock(d, resume) }
+
+                    item {
+                        ActionRow(
+                            favorite = favorite,
+                            resolving = vm.resolvingRelease != null,
+                            onWatch = watch,
+                            onFavorite = { vm.toggleFavorite(vm.toCatalog(d)) },
+                        )
                     }
 
                     if (!d.description.isNullOrBlank()) {
                         item {
-                            Column(Modifier.padding(horizontal = 20.dp)) {
-                                Eyebrow("Overview", color = LocalMoviyanPalette.current.accent)
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    d.description,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .animateContentSize()
-                                        .clickable { expanded = !expanded },
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    if (expanded) "Show less" else "Read more",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LocalMoviyanPalette.current.accent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { expanded = !expanded }
-                                        .padding(vertical = 2.dp),
-                                )
-                                Spacer(Modifier.height(18.dp))
-                            }
+                            OverviewBlock(d.description, expanded) { expanded = !expanded }
                         }
                     }
 
@@ -172,42 +167,38 @@ fun DetailsScreen(vm: MainViewModel, onBack: () -> Unit) {
                         item { EpisodeBlock(vm, d) }
                     }
 
-                    item { SourcesBlock(vm, d) }
+                    item {
+                        ResourcesBlock(vm, d, resourcesOpen) { resourcesOpen = !resourcesOpen }
+                    }
+
+                    item { ForYouBlock(vm, onOpen) }
                 }
 
-                FloatingActionButton(
-                    onClick = {
-                        bundle?.let { vm.bestRelease(it) }?.let {
-                            vm.play(d, it, resume = resume != null)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = 20.dp, bottom = 24.dp),
-                    shape = FabShape,
-                    containerColor = LocalMoviyanPalette.current.accent,
-                    contentColor = LocalMoviyanPalette.current.onAccent,
-                    elevation = FloatingActionButtonDefaults.elevation(
-                        defaultElevation = 8.dp,
-                        pressedElevation = 3.dp,
-                        focusedElevation = 8.dp,
-                        hoveredElevation = 10.dp,
-                    ),
-                ) {
-                    if (vm.resolvingRelease != null) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.dp,
-                            color = LocalMoviyanPalette.current.onAccent,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Rounded.PlayArrow,
-                            contentDescription = if (resume != null) "Resume" else "Play",
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
+                if (hasReleases) {
+                    ExtendedFloatingActionButton(
+                        onClick = { downloadSheet = true },
+                        icon = {
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                "Download",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 20.dp),
+                        shape = FabShape,
+                        containerColor = LocalMoviyanPalette.current.accent,
+                        contentColor = LocalMoviyanPalette.current.onAccent,
+                    )
                 }
 
                 if (downloadSheet) {
@@ -235,6 +226,397 @@ fun DetailsScreen(vm: MainViewModel, onBack: () -> Unit) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun TitleBlock(d: MediaDetails, resume: ResumeEntry?) {
+    val palette = LocalMoviyanPalette.current
+    Column(Modifier.padding(horizontal = 20.dp).padding(top = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AccentDot(5.dp, palette.accent)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (d.isSeries) "SERIES" else "FILM",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            d.rating?.let { rating ->
+                Spacer(Modifier.width(10.dp))
+                Icon(Icons.Rounded.Star, null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    rating,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            d.title,
+            style = MaterialTheme.typography.displaySmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(8.dp))
+        val parts = buildList {
+            d.year?.let { add(it) }
+            d.duration?.let { add(it) }
+            if (d.seasons.isNotEmpty()) {
+                add(if (d.seasons.size == 1) "1 season" else "${d.seasons.size} seasons")
+            }
+            d.genres.take(3).forEach { add(it) }
+        }
+        if (parts.isNotEmpty()) {
+            Text(
+                parts.joinToString("  ·  "),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (resume != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Resume from ${positionText(resume.positionMs)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.accent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverviewBlock(description: String, expanded: Boolean, onToggle: () -> Unit) {
+    Column(Modifier.padding(horizontal = 20.dp).padding(top = 18.dp)) {
+        Eyebrow("Overview", color = LocalMoviyanPalette.current.accent)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (expanded) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .animateContentSize()
+                .clickable(onClick = onToggle),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (expanded) "Show less" else "Read more",
+            style = MaterialTheme.typography.labelMedium,
+            color = LocalMoviyanPalette.current.accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun ActionRow(
+    favorite: Boolean,
+    resolving: Boolean,
+    onWatch: () -> Unit,
+    onFavorite: () -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .height(52.dp)
+                .clip(FabShape)
+                .background(palette.accent)
+                .clickable(enabled = !resolving, onClick = onWatch)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (resolving) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.onAccent,
+                )
+            } else {
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = palette.onAccent,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "Watch now",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.onAccent,
+                )
+            }
+        }
+        Row(
+            Modifier
+                .height(52.dp)
+                .clip(FabShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                .clickable(onClick = onFavorite)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (favorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                contentDescription = null,
+                tint = if (favorite) palette.accent else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                if (favorite) "In my list" else "My list",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (favorite) palette.accent else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InfoBlock(d: MediaDetails) {
+    val entries = buildList {
+        add("Type" to if (d.isSeries) "Series" else "Film")
+        d.year?.let { add("Year" to it) }
+        d.duration?.let { add("Runtime" to it) }
+        if (d.genres.isNotEmpty()) add("Genres" to d.genres.joinToString(", "))
+        d.director?.let { add("Director" to it) }
+        d.stars?.let { add("Cast" to it) }
+        d.audios?.let { add("Audio" to it) }
+        if (d.audios == null && d.dubs.isNotEmpty()) {
+            add("Audio" to d.dubs.joinToString(", ") { it.label.ifBlank { it.language } })
+        }
+        d.prints?.let { add("Print" to it) }
+    }
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        Hairline()
+        Spacer(Modifier.height(12.dp))
+        Eyebrow("Info", color = LocalMoviyanPalette.current.accent)
+        Spacer(Modifier.height(4.dp))
+        entries.forEach { (label, value) -> LabelValue(label, value) }
+        Spacer(Modifier.height(6.dp))
+        Hairline()
+    }
+}
+
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun ResourcesBlock(
+    vm: MainViewModel,
+    d: MediaDetails,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    val state = vm.releases
+    val count = (state as? Loadable.Ready)?.value?.releases?.size
+
+    val summary = when (state) {
+        Loadable.Idle -> "Checking for sources"
+        Loadable.Loading -> "Finding sources"
+        is Loadable.Failed -> "Tap to try again"
+        is Loadable.Ready -> when (val n = count ?: 0) {
+            0 -> "No sources yet"
+            1 -> "1 source available"
+            else -> "$n sources available"
+        }
+    }
+
+    Column(Modifier.padding(vertical = 6.dp)) {
+        Row(
+            Modifier
+                .padding(horizontal = 20.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .clickable(onClick = onToggle)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.accent.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Layers,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Resources", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Hide sources" else "Show sources",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Column(
+                Modifier.padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (state) {
+                    Loadable.Idle, Loadable.Loading -> Row(
+                        Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            "Finding sources",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    is Loadable.Failed -> ErrorState(state.message) {
+                        vm.loadReleases(d, vm.selectedSeason, vm.selectedEpisode)
+                    }
+                    is Loadable.Ready -> Column(
+                        Modifier.padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        vm.resolveError?.let { message ->
+                            ErrorState(message) { vm.dismissResolveError() }
+                        }
+                        vm.downloadNotice?.let { notice ->
+                            DownloadNotice(notice) { vm.dismissDownloadNotice() }
+                        }
+                        if (state.value.releases.isEmpty()) {
+                            Text(
+                                "No playable sources for this title yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                        }
+                        state.value.releases.take(24).forEach { release ->
+                            SourceRow(
+                                release = release,
+                                resolving = vm.resolvingRelease?.let {
+                                    it.resourceId == release.resourceId && it.filename == release.filename
+                                } == true,
+                                onPlay = { vm.play(d, release) },
+                            )
+                        }
+                        if (state.value.failures.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            state.value.failures.take(3).forEach { failure ->
+                                Text(
+                                    "${failure.provider.short} · ${ErrorText.short(failure.message)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadNotice(notice: String, onDismiss: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(LocalMoviyanPalette.current.accent.copy(alpha = 0.10f))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.Download,
+            null,
+            tint = LocalMoviyanPalette.current.accent,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            notice,
+            style = MaterialTheme.typography.labelMedium,
+            color = LocalMoviyanPalette.current.accent,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "Dismiss",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onDismiss)
+                .padding(4.dp),
+        )
+    }
+}
+
+@Composable
+private fun ForYouBlock(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
+    val items = (vm.recommendations as? Loadable.Ready)?.value.orEmpty()
+    if (items.isEmpty()) return
+
+    Column(Modifier.padding(top = 8.dp)) {
+        SectionHead(
+            title = "For You",
+            meta = if (items.size == 1) "1 title picked for you" else "${items.size} titles picked for you",
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(items, key = { it.id.key }) { item ->
+                PosterCard(
+                    item = item,
+                    onClick = { onOpen(item) },
+                    width = 118.dp,
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+/* ------------------------------------------------------------------ */
+
 /** 24:13 for short films, 1:02:11 for long ones. */
 private fun positionText(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)
@@ -245,179 +627,6 @@ private fun positionText(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%d:%02d", minutes, seconds)
-    }
-}
-
-/* ------------------------------------------------------------------ */
-
-@Composable
-private fun DownloadAction(enabled: Boolean, onClick: () -> Unit) {
-    val palette = LocalMoviyanPalette.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 16.dp)
-            .height(56.dp)
-            .clip(FabShape)
-            .background(palette.accent.copy(alpha = if (enabled) 1f else 0.38f))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            Icons.Rounded.Download,
-            contentDescription = null,
-            modifier = Modifier.size(19.dp),
-            tint = palette.onAccent,
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "Download now",
-            style = MaterialTheme.typography.labelLarge,
-            color = palette.onAccent,
-        )
-    }
-}
-
-/* ------------------------------------------------------------------ */
-
-@Composable
-private fun Backdrop(d: MediaDetails, favorite: Boolean, onBack: () -> Unit, onFavorite: () -> Unit) {
-    val palette = LocalMoviyanPalette.current
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(452.dp)
-    ) {
-        if (!d.poster.isNullOrBlank()) {
-            AsyncImage(
-                model = d.poster,
-                contentDescription = d.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
-        }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    // The poster dissolves into the page well before the title
-                    // block, so the title can use the theme ink instead of
-                    // fighting a bright poster with white text.
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.46f),
-                        0.16f to Color.Black.copy(alpha = 0.24f),
-                        0.30f to Color.Transparent,
-                        0.44f to Color.Black.copy(alpha = 0.40f),
-                        0.58f to MaterialTheme.colorScheme.background.copy(alpha = 0.86f),
-                        0.66f to MaterialTheme.colorScheme.background,
-                        1f to MaterialTheme.colorScheme.background,
-                    )
-                )
-        )
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            CircleAction(
-                Icons.Rounded.ArrowBack,
-                onBack,
-                size = 40.dp,
-                tint = Color.White,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f)),
-            )
-            CircleAction(
-                if (favorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                onFavorite,
-                size = 40.dp,
-                tint = if (favorite) palette.accent else Color.White,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f)),
-            )
-        }
-
-        Column(
-            Modifier
-                .align(Alignment.BottomStart)
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 6.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AccentDot(5.dp, palette.accent)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    if (d.isSeries) "SERIES" else "FILM",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                d.rating?.let { rating ->
-                    Spacer(Modifier.width(10.dp))
-                    Icon(Icons.Rounded.Star, null, tint = palette.accent, modifier = Modifier.size(11.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text(rating, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                d.title,
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val parts = buildList {
-                    d.year?.let { add(it) }
-                    d.duration?.let { add(it) }
-                    if (d.seasons.isNotEmpty()) add("${d.seasons.size} seasons")
-                    d.genres.take(2).forEach { add(it) }
-                }
-                parts.forEachIndexed { index, part ->
-                    if (index > 0) {
-                        Text(
-                            "  ·  ",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        )
-                    }
-                    Text(
-                        part,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-    }
-}
-
-@Composable
-private fun InfoBlock(d: MediaDetails) {
-    val entries = buildList {
-        d.director?.let { add("Director" to it) }
-        d.stars?.let { add("Cast" to it) }
-        d.audios?.let { add("Audio" to it) }
-        d.prints?.let { add("Print" to it) }
-    }
-    if (entries.isEmpty()) return
-    Column(Modifier.padding(horizontal = 20.dp)) {
-        Hairline()
-        Spacer(Modifier.height(6.dp))
-        entries.forEach { (label, value) -> LabelValue(label, value) }
-        Spacer(Modifier.height(6.dp))
-        Hairline()
     }
 }
 
@@ -490,98 +699,6 @@ private fun EpisodeBlock(vm: MainViewModel, d: MediaDetails) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SourcesBlock(vm: MainViewModel, d: MediaDetails) {
-    val state = vm.releases
-    Column(Modifier.padding(top = 24.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Sources", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            if (state is Loadable.Ready) {
-                Text(
-                    "${state.value.releases.size} available",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        when (state) {
-            Loadable.Idle, Loadable.Loading -> LoadingState("Finding mirrors")
-            is Loadable.Failed -> ErrorState(state.message) {
-                vm.loadReleases(d, vm.selectedSeason, vm.selectedEpisode)
-            }
-            is Loadable.Ready -> {
-                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    vm.resolveError?.let { message ->
-                        ErrorState(message) { vm.dismissResolveError() }
-                    }
-                    vm.downloadNotice?.let { notice ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(LocalMoviyanPalette.current.accent.copy(alpha = 0.10f))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.Download,
-                                null,
-                                tint = LocalMoviyanPalette.current.accent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                notice,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LocalMoviyanPalette.current.accent,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                "Dismiss",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { vm.dismissDownloadNotice() }
-                                    .padding(4.dp),
-                            )
-                        }
-                    }
-                    state.value.releases.take(24).forEach { release ->
-                        SourceRow(
-                            release = release,
-                            resolving = vm.resolvingRelease?.let {
-                                it.resourceId == release.resourceId && it.filename == release.filename
-                            } == true,
-                            onPlay = { vm.play(d, release) },
-                        )
-                    }
-                    if (state.value.failures.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        state.value.failures.take(3).forEach { failure ->
-                            Text(
-                                "${failure.provider.short} · ${ErrorText.short(failure.message)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(20.dp))
     }
 }
 
@@ -667,18 +784,16 @@ private fun SourceRow(
 private fun DetailsSkeleton(onBack: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            SkeletonBox(Modifier.fillMaxWidth().height(420.dp), 0.dp)
+            SkeletonBox(Modifier.fillMaxWidth().height(211.dp), 0.dp)
             Spacer(Modifier.height(18.dp))
             Column(Modifier.padding(horizontal = 20.dp)) {
                 SkeletonBox(Modifier.fillMaxWidth(0.72f).height(26.dp), 8.dp)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(3) { SkeletonBox(Modifier.width(64.dp).height(24.dp), 50.dp) }
-                }
-                Spacer(Modifier.height(18.dp))
+                SkeletonBox(Modifier.fillMaxWidth(0.55f).height(11.dp), 5.dp)
+                Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SkeletonBox(Modifier.weight(1f).height(46.dp), 14.dp)
-                    SkeletonBox(Modifier.width(46.dp).height(46.dp), 50.dp)
+                    SkeletonBox(Modifier.weight(1f).height(52.dp), 14.dp)
+                    SkeletonBox(Modifier.width(116.dp).height(52.dp), 14.dp)
                 }
                 Spacer(Modifier.height(22.dp))
                 SkeletonBox(Modifier.fillMaxWidth().height(11.dp), 5.dp)

@@ -192,6 +192,17 @@ class MovieBoxApi {
         return rows
     }
 
+    /**
+     * The detail page's "For You" feed. The web BFF serves it without a token,
+     * so it can be called directly and paginated 12 titles at a time.
+     */
+    suspend fun recommendations(id: String, page: Int = 1, perPage: Int = 12): List<CatalogItem> {
+        val url = "$RECOMMEND_BASE/subject/detail-rec" +
+            "?subjectId=$id&page=$page&perPage=$perPage"
+        val payload = Net.json.parseToJsonElement(Net.getText(url))
+        return payload.obj("data")?.array("items").orEmpty().mapNotNull { parseSubject(it) }
+    }
+
     suspend fun details(id: String): MediaDetails {
         val payload = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
         val subject = payload.obj("subject") ?: payload
@@ -326,6 +337,10 @@ class MovieBoxApi {
                 .mapNotNull { (it as? JsonPrimitive)?.content },
             seasons = seasons,
             dubs = dubs,
+            trailerUrl = subject.obj("trailer")
+                ?.obj("VideoAddress")
+                ?.str("url")
+                ?.takeIf { it.startsWith("http") },
         )
     }
 
@@ -471,6 +486,11 @@ class MovieBoxApi {
     private fun dashMpd(raw: String): String? {
         val base = raw.trimEnd('*').trimEnd('/')
         return if (base.startsWith("http") && base.contains("/dash/")) "$base/index.mpd" else null
+    }
+
+    private companion object {
+        /** Public web BFF used by the detail page; no client signature needed. */
+        const val RECOMMEND_BASE = "https://h5-api.aoneroom.com/wefeed-h5api-bff"
     }
 
     private fun isPlaceholder(url: String): Boolean {

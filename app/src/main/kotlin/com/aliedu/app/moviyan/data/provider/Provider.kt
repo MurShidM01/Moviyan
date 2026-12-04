@@ -42,6 +42,12 @@ interface Provider {
      */
     suspend fun home(page: Int = 1): List<HomeRow> = emptyList()
 
+    /**
+     * Titles the provider thinks belong next to [id]. Sources without a
+     * recommendation feed simply return nothing.
+     */
+    suspend fun recommendations(id: String, page: Int = 1): List<CatalogItem> = emptyList()
+
     suspend fun subtitles(details: MediaDetails, release: Release): List<Subtitle> = emptyList()
 
     suspend fun resolve(release: Release): PlaybackSource? {
