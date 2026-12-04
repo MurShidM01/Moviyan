@@ -299,9 +299,10 @@ private fun MoviyanRoot(vm: MainViewModel) {
                         // The dub is its own subject, so the route has to move
                         // with it; replacing the entry keeps Back going to the
                         // page the viewer came from, not the previous audio.
+                        val current = nav.currentDestination?.id
                         vm.openDetails(id)
                         nav.navigate("details/${encodeKey(id.key)}") {
-                            popUpTo("details/{key}") { inclusive = true }
+                            if (current != null) popUpTo(current) { inclusive = true }
                         }
                     },
                 )
