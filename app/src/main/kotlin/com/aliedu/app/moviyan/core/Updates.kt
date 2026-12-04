@@ -74,9 +74,25 @@ object Updates {
         }.getOrElse { Check.Failed }
     }
 
-    /** "vYYYY.MM.DD" → YYYYMMDD, so tags compare the same way as versionCode. */
-    fun codeOf(version: String): Int =
-        version.filter { it.isDigit() }.take(8).toIntOrNull() ?: 0
+    private val DATE_TAG = Regex("(\\d{4})\\D+(\\d{1,2})\\D+(\\d{1,2})")
+
+    /**
+     * "vYYYY.MM.DD" → YYYYMMDD, so tags compare the same way as versionCode.
+     * Month and day are read as numbers, otherwise an unpadded tag such as
+     * "v2026.12.4" would produce a smaller code than the build it replaces.
+     */
+    fun codeOf(version: String): Int {
+        val match = DATE_TAG.find(version)
+        if (match != null) {
+            val year = match.groupValues[1].toIntOrNull()
+            val month = match.groupValues[2].toIntOrNull()
+            val day = match.groupValues[3].toIntOrNull()
+            if (year != null && month != null && day != null && month in 1..12 && day in 1..31) {
+                return year * 10_000 + month * 100 + day
+            }
+        }
+        return version.filter { it.isDigit() }.take(8).toIntOrNull() ?: 0
+    }
 
     private fun parseAssets(element: JsonElement?): List<Asset> {
         val array = element as? JsonArray ?: return emptyList()

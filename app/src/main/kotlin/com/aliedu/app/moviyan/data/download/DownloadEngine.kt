@@ -18,6 +18,7 @@ import com.aliedu.app.moviyan.data.model.Subtitle
 import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.HttpStatusException
 import com.aliedu.app.moviyan.core.Net
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -120,9 +121,13 @@ class DownloadEngine(
         val path = url.substringBefore('?').substringBefore('#').lowercase()
         if (STREAM_EXTENSIONS.any { path.endsWith(it) }) return false
 
-        val probe = runCatching {
-            CronetNet.probeResponse(url, headers.associate { it.name to it.value }, Net.BROWSER_UA)
-        }.getOrNull() ?: return false
+        val headerMap = headers.associate { it.name to it.value }
+        // Signed CDN URLs reject a browser UA; only supply the neutral media UA
+        // when the source did not already pick one for this host.
+        val ua = if (headerMap.keys.any { it.equals("User-Agent", ignoreCase = true) }) null
+        else Net.MEDIA_UA
+        val probe = runCatchingCancellable { CronetNet.probeResponse(url, headerMap, ua) }
+            .getOrNull() ?: return false
         if (probe.code !in 200..299) return false
 
         val type = probe.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
@@ -188,11 +193,15 @@ class DownloadEngine(
 
     fun resume(id: String) {
         scope.launch(Dispatchers.IO) {
+            if (jobs[id]?.isActive == true) return@launch
             val row = dao.get(id) ?: return@launch
             if (row.status == DownloadStatus.COMPLETED) return@launch
+            // Mark it queued first, then start in the same coroutine: doing the
+            // write and the start on separate jobs let QUEUED overwrite the
+            // DOWNLOADING status the start had just written.
             dao.setStatus(id, DownloadStatus.QUEUED, null)
+            start(id)
         }
-        start(id)
     }
 
     fun retry(id: String) = resume(id)
@@ -209,9 +218,11 @@ class DownloadEngine(
         jobs.remove(id)?.cancel()
         scope.launch(Dispatchers.IO) {
             val row = dao.get(id)
-            row?.filePath?.let { path ->
-                File(path).delete()
-                File("$path.part").delete()
+            val file = row?.filePath?.let(::File)
+                ?: row?.let { File(storageDir(), it.fileName) }
+            file?.let {
+                it.delete()
+                File("${it.path}.part").delete()
             }
             dao.delete(id)
             live.update { it - id }
@@ -324,11 +335,23 @@ class DownloadEngine(
                     finish(row, part, target, result)
                     return@coroutineScope
                 } catch (e: HttpStatusException) {
+                    // 416 means our partial file is longer than the mirror's
+                    // copy (the file was replaced between sessions), so the
+                    // only way forward is to fetch it again from zero.
+                    if (e.code == 416 && attempt < 2) {
+                        attempt++
+                        part.delete()
+                        existing = 0L
+                        written.set(0L)
+                        total.set(0L)
+                        continue
+                    }
                     // The CDN throttles bursts; back off and try the same byte again.
                     if ((e.code == 429 || e.code == 503) && attempt < 4) {
                         attempt++
                         delay(1500L * attempt)
                         existing = if (part.exists()) part.length() else 0L
+                        written.set(existing)
                         continue
                     }
                     val reason = when (e.code) {
@@ -345,6 +368,7 @@ class DownloadEngine(
                     if (attempt < 2 && expected > 0 && reached < expected) {
                         attempt++
                         existing = reached
+                        written.set(reached)
                         delay(900L * attempt)
                         continue
                     }
@@ -366,12 +390,6 @@ class DownloadEngine(
         }
         dao.complete(row.id, target.absolutePath, bytes)
         live.update { it - row.id }
-    }
-
-    private fun parseContentRangeTotal(header: String?): Long? {
-        if (header == null) return null
-        val total = header.substringAfter('/', "").trim()
-        return total.toLongOrNull()
     }
 
     private fun extensionOf(source: PlaybackSource): String {

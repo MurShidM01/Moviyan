@@ -1,9 +1,10 @@
 package com.aliedu.app.moviyan.data.provider.moviebox
 
+import android.util.Base64
 import com.aliedu.app.moviyan.core.Net
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
-import java.util.Base64
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.random.Random
@@ -24,7 +25,8 @@ object MovieBoxCrypto {
     private const val MAX_BODY = 102_400
 
     fun md5Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("MD5").digest(bytes)
+            .joinToString("") { String.format(Locale.US, "%02x", it) }
 
     fun md5Hex(text: String): String = md5Hex(text.toByteArray(Charsets.UTF_8))
 
@@ -36,7 +38,9 @@ object MovieBoxCrypto {
     fun buildTag(ts: Long, randPart: Int): String {
         val stamp = buildString {
             append(ts / 1000)
-            append("%03d".format(ts % 1000))
+            // Locale.US matters: some locales format %d with non-ASCII digits,
+            // which would produce a signature the server cannot verify.
+            append(String.format(Locale.US, "%03d", ts % 1000))
             append("000")
             append(randPart)
         }
@@ -99,7 +103,7 @@ object MovieBoxCrypto {
         val mac = Mac.getInstance("HmacMD5")
         mac.init(SecretKeySpec(SECRET, "HmacMD5"))
         val digest = mac.doFinal(canonical.toByteArray(Charsets.UTF_8))
-        return "$ts|2|${Base64.getEncoder().encodeToString(digest)}"
+        return "$ts|2|${Base64.encodeToString(digest, Base64.NO_WRAP)}"
     }
 
     private val devices = listOf(

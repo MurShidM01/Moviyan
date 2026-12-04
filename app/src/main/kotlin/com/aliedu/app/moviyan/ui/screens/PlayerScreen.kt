@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -136,6 +137,7 @@ import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -229,9 +231,12 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             .apply {
                 val subs = source.subtitles.mapNotNull { sub ->
                     runCatching {
+                        // Subtitle URLs often carry a query string, so the
+                        // extension has to be read from the path alone.
+                        val path = sub.url.substringBefore('?').substringBefore('#').lowercase()
                         val mime = when {
-                            sub.url.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
-                            sub.url.endsWith(".ass", true) || sub.url.endsWith(".ssa", true) -> MimeTypes.TEXT_SSA
+                            path.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+                            path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
                             else -> MimeTypes.APPLICATION_SUBRIP
                         }
                         MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
@@ -253,26 +258,40 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             }
     }
 
-    LaunchedEffect(player) {
-        player.addListener(object : Player.Listener {
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
             override fun onIsPlayingChanged(value: Boolean) {
                 isPlaying = value
             }
 
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED) ended = true
+                // Assign both ways: the flag has to drop back to false when
+                // the next episode starts, or autoplay can only ever fire once.
+                ended = state == Player.STATE_ENDED
             }
 
             override fun onPlayerError(e: PlaybackException) {
                 error = playbackMessage(e)
             }
-        })
+        }
+        player.addListener(listener)
+        // Without this the listener survives a quality switch and the next
+        // player's state is reported twice (once by each listener).
+        onDispose { player.removeListener(listener) }
     }
 
     DisposableEffect(player) {
         onDispose { player.release() }
     }
+
+    // The screen outlives a source swap, so the exit handler has to read the
+    // player that is actually on screen. Holding the first ExoPlayer here saved
+    // position 0 (a released player reports no position) after a quality change.
+    val exitPlayer by rememberUpdatedState(player)
+    val exitDetails by rememberUpdatedState(details)
+    val exitSeason by rememberUpdatedState(season)
+    val exitEpisode by rememberUpdatedState(episode)
 
     // Immersive playback: hide the system bars, keep the screen awake, and always
     // hand orientation + brightness back to the rest of the app when leaving.
@@ -293,7 +312,13 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                 attrs.screenBrightness = originalBrightness
                 w.attributes = attrs
             }
-            vm.addToHistory(details, season, episode, player.currentPosition, player.duration.coerceAtLeast(0))
+            vm.addToHistory(
+                exitDetails,
+                exitSeason,
+                exitEpisode,
+                exitPlayer.currentPosition,
+                exitPlayer.duration.coerceAtLeast(0),
+            )
         }
     }
 
@@ -360,11 +385,23 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
     }
 
     LaunchedEffect(vm.resolveError) {
-        if (vm.resolveError != null && switching) {
+        val message = vm.resolveError ?: return@LaunchedEffect
+        if (switching) {
             switching = false
             carryPosition = null
             switchNote = "Couldn't switch quality"
-            vm.dismissResolveError()
+        } else {
+            // Autoplay failed to find the next episode; say so in the player.
+            switchNote = message
+        }
+        vm.dismissResolveError()
+    }
+
+    // The note has its own timer keyed on the note itself: clearing the error
+    // above restarts the previous effect, so a delay inside it never ran and
+    // the chip stayed on screen forever.
+    LaunchedEffect(switchNote) {
+        if (switchNote != null) {
             delay(2600)
             switchNote = null
         }
@@ -422,6 +459,9 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                 }
             },
             update = { view ->
+                // A quality switch builds a new ExoPlayer; the PlayerView has
+                // to follow it or it keeps painting the released one.
+                if (view.player !== player) view.player = player
                 view.resizeMode = resizeMode
                 view.subtitleView?.setFractionalTextSize(
                     SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * prefs.subtitleScale
@@ -1635,7 +1675,8 @@ private fun fmt(ms: Long): String {
     val h = total / 3600
     val m = (total % 3600) / 60
     val s = total % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    else String.format(Locale.US, "%d:%02d", m, s)
 }
 
 private fun aspectLabel(mode: Int): String = when (mode) {

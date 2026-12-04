@@ -6,6 +6,7 @@ import com.aliedu.app.moviyan.core.double
 import com.aliedu.app.moviyan.core.int
 import com.aliedu.app.moviyan.core.long
 import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.AudioTrack
 import com.aliedu.app.moviyan.data.model.CatalogItem
@@ -26,8 +27,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import android.util.Base64
 import android.util.Log
-import java.util.Base64
+import java.util.Locale
 
 class MovieBoxApi {
     private val hosts = listOf(
@@ -41,6 +43,11 @@ class MovieBoxApi {
     )
     private val retryCodes = setOf(403, 406, 407, 429, 500, 502, 503, 504)
     private val identity = MovieBoxCrypto.identity()
+
+    // Seven mirrors at the default 30s each could stall a search for minutes.
+    // Each attempt gets a short deadline and the whole rotation has a budget.
+    private val hostTimeoutMs = 12_000L
+    private val hostBudgetMs = 32_000L
 
     @Volatile private var token: String? = null
     @Volatile private var tokenExpiry: Long = 0
@@ -56,7 +63,8 @@ class MovieBoxApi {
     private fun parseJwtExp(jwt: String): Long {
         return runCatching {
             val payload = jwt.split('.').getOrNull(1) ?: return 0
-            val bytes = Base64.getUrlDecoder().decode(payload.padEnd((payload.length + 3) / 4 * 4, '='))
+            val padded = payload.padEnd((payload.length + 3) / 4 * 4, '=')
+            val bytes = Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
             val obj = Net.json.parseToJsonElement(String(bytes)) as JsonObject
             obj.long("exp") ?: 0
         }.getOrDefault(0)
@@ -79,11 +87,11 @@ class MovieBoxApi {
 
     private suspend fun request(method: String, path: String, body: String?): JsonElement {
         var auth = ensureToken()
-        var result = runCatching { requestHosts(method, path, body, auth) }
+        var result = runCatchingCancellable { requestHosts(method, path, body, auth) }
         if (result.isFailure || (result.getOrNull()?.let { it.str("error") } != null)) {
             token = null
             auth = ensureToken()
-            result = runCatching { requestHosts(method, path, body, auth) }
+            result = runCatchingCancellable { requestHosts(method, path, body, auth) }
         }
         return result.getOrElse { throw it }
     }
@@ -95,16 +103,18 @@ class MovieBoxApi {
         auth: String?,
     ): JsonElement {
         val start = hostIndex
+        val deadline = System.currentTimeMillis() + hostBudgetMs
         var lastError: Throwable? = null
         for (i in hosts.indices) {
+            if (i > 0 && System.currentTimeMillis() >= deadline) break
             val idx = (start + i) % hosts.size
             val url = hosts[idx] + path
             val headers = MovieBoxCrypto.headers(method, url, body, auth, identity)
             try {
                 val response = if (method == "POST") {
-                    Net.postJson(url, body ?: "{}", headers, identity.userAgent)
+                    Net.postJson(url, body ?: "{}", headers, identity.userAgent, hostTimeoutMs)
                 } else {
-                    Net.get(url, headers, identity.userAgent)
+                    Net.get(url, headers, identity.userAgent, hostTimeoutMs)
                 }
                 Log.e("MoviyanNet", "MB ${method} ${path.take(50)} -> ${response.code}")
                 if (response.code in retryCodes || !response.isSuccessful) {
@@ -115,6 +125,14 @@ class MovieBoxApi {
                 val parsed = Net.json.parseToJsonElement(response.body)
                 hostIndex = idx
                 return parsed.obj("data") ?: parsed
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                // Rotating to the next host after a cancellation would keep the
+                // request alive after the caller abandoned it. A per-host
+                // timeout, however, is exactly what the rotation is for.
+                if (cancel !is kotlinx.coroutines.TimeoutCancellationException) throw cancel
+                Log.e("MoviyanNet", "MB host timeout: ${cancel.message}")
+                lastError = cancel
+                hostIndex = (idx + 1) % hosts.size
             } catch (t: Throwable) {
                 Log.e("MoviyanNet", "MB host fail: ${t.message}")
                 lastError = t
@@ -180,7 +198,7 @@ class MovieBoxApi {
         val stype = subject.int("subjectType") ?: subject.int("stype") ?: 1
         val seasons = mutableListOf<Season>()
         if (stype == 2) {
-            runCatching {
+            runCatchingCancellable {
                 val info = request("GET", "/wefeed-mobile-bff/subject-api/season-info?subjectId=$id", null)
                 val list = info.array("seasons").ifEmpty { info.array("items") }
                 list.forEach { s ->
@@ -201,7 +219,7 @@ class MovieBoxApi {
         val out = mutableListOf<Release>()
         val seen = mutableSetOf<String>()
 
-        runCatching {
+        runCatchingCancellable {
             val details = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
             out += parseDetectorReleases(details, season, episode)
         }
@@ -211,12 +229,12 @@ class MovieBoxApi {
         } else {
             "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$id&se=$season&ep=$episode"
         }
-        runCatching {
+        runCatchingCancellable {
             val playInfo = request("GET", playInfoPath, null)
             out += parsePlayInfo(playInfo, season, episode)
         }
 
-        runCatching {
+        runCatchingCancellable {
             val resourcePath = if (season == 0 && episode == 0) {
                 "/wefeed-mobile-bff/subject-api/resource?subjectId=$id&page=1&perPage=20"
             } else {
@@ -239,7 +257,7 @@ class MovieBoxApi {
     }
 
     suspend fun subtitles(id: String, resourceId: String): List<Subtitle> {
-        return runCatching {
+        return runCatchingCancellable {
             val payload = request(
                 "GET",
                 "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$id&resourceId=$resourceId",
@@ -274,7 +292,8 @@ class MovieBoxApi {
             seasonCount = s.int("season"),
             rating = (s.str("imdbRatingValue") ?: s.str("imdbRate") ?: s.str("rate"))
                 ?.takeIf { it.toDoubleOrNull()?.let { r -> r > 0 } == true }
-                ?: s.double("rating")?.takeIf { it > 0 }?.let { "%.1f".format(it) },
+                ?: s.double("rating")?.takeIf { it > 0 }
+                    ?.let { String.format(Locale.US, "%.1f", it) },
         )
     }
 
@@ -294,7 +313,8 @@ class MovieBoxApi {
             description = subject.str("description") ?: subject.str("intro"),
             tagline = subject.str("tagline"),
             rating = subject.str("imdbRatingValue")?.takeIf { it.toDoubleOrNull()?.let { r -> r > 0 } == true }
-                ?: subject.double("rating")?.takeIf { it > 0 }?.let { "%.1f".format(it) },
+                ?: subject.double("rating")?.takeIf { it > 0 }
+                    ?.let { String.format(Locale.US, "%.1f", it) },
             director = subject.str("director"),
             stars = subject.str("stars"),
             prints = subject.str("prints"),
@@ -381,8 +401,11 @@ class MovieBoxApi {
                 out.add(
                     Release(
                         provider = ProviderKind.MOVIEBOX,
-                        filename = if (season > 0 && episode > 0) "$title S%02dE%02d %dp $codec".format(season, episode, res)
-                        else "$title ${res}p $codec",
+                        filename = if (season > 0 && episode > 0) {
+                            String.format(Locale.US, "%s S%02dE%02d %dp %s", title, season, episode, res, codec)
+                        } else {
+                            "$title ${res}p $codec"
+                        },
                         quality = "${res}p",
                         codec = codec,
                         sizeBytes = size,
@@ -442,7 +465,7 @@ class MovieBoxApi {
     }
 
     private fun decodeB64(input: String): ByteArray? = runCatching {
-        Base64.getDecoder().decode(input.padEnd((input.length + 3) / 4 * 4, '='))
+        Base64.decode(input.padEnd((input.length + 3) / 4 * 4, '='), Base64.DEFAULT)
     }.getOrNull()
 
     private fun dashMpd(raw: String): String? {

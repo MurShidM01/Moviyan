@@ -48,8 +48,10 @@ import java.util.Locale
 fun UpdateDialog(
     version: String,
     download: UpdateDownload,
+    hasApk: Boolean,
     onUpdate: () -> Unit,
     onInstall: () -> Unit,
+    onOpenRelease: () -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
     Dialog(
@@ -101,7 +103,11 @@ fun UpdateDialog(
                 Spacer(Modifier.height(18.dp))
 
                 Text(
-                    "A newer build is required to keep using Moviyan. It downloads and installs right here.",
+                    if (hasApk) {
+                        "A newer build is required to keep using Moviyan. It downloads and installs right here."
+                    } else {
+                        "A newer build is required to keep using Moviyan. Open the release page to get it."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -139,17 +145,33 @@ fun UpdateDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    is UpdateDownload.Failed -> DialogAction(
-                        text = "Try again",
-                        onClick = onUpdate,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    is UpdateDownload.Failed -> {
+                        // A failed download must not trap the viewer behind a
+                        // non-dismissable dialog: the release page is always a
+                        // way out, including when the release has no APK for
+                        // this device at all.
+                        DialogAction(
+                            text = "Try again",
+                            onClick = onUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        ReleaseLink(onOpenRelease)
+                    }
 
-                    UpdateDownload.Idle -> DialogAction(
-                        text = "Update now",
-                        onClick = onUpdate,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    UpdateDownload.Idle -> if (hasApk) {
+                        DialogAction(
+                            text = "Update now",
+                            onClick = onUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        DialogAction(
+                            text = "Open release page",
+                            onClick = onOpenRelease,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -254,6 +276,24 @@ private fun FailedBlock(message: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
+    }
+}
+
+@Composable
+private fun ReleaseLink(onClick: () -> Unit) {
+    Pressable(onClick = onClick) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "Open release page",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

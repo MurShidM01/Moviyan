@@ -67,6 +67,7 @@ import com.aliedu.app.moviyan.R
 import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.data.provider.AddonConfig
@@ -146,12 +147,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                vm.setProviders(
-                                    if (enabled) prefs.enabledProviders - kind.name
-                                    else prefs.enabledProviders + kind.name
-                                )
-                            }
+                            .clickable { vm.toggleProvider(kind.name) }
                             .padding(vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -173,12 +169,7 @@ fun SettingsScreen(vm: MainViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        AppSwitch(enabled) {
-                            vm.setProviders(
-                                if (enabled) prefs.enabledProviders - kind.name
-                                else prefs.enabledProviders + kind.name
-                            )
-                        }
+                        AppSwitch(enabled) { vm.toggleProvider(kind.name) }
                     }
                 }
             }
@@ -309,7 +300,7 @@ fun SettingsScreen(vm: MainViewModel) {
                                 if (addonUrl.isBlank()) return@clickable
                                 adding = true
                                 scope.launch {
-                                    runCatching { fetchAddon(addonUrl) }
+                                    runCatchingCancellable { fetchAddon(addonUrl) }
                                         .onSuccess { config ->
                                             vm.saveAddons(
                                                 prefs.addons.filterNot { it.manifestUrl == config.manifestUrl } + config

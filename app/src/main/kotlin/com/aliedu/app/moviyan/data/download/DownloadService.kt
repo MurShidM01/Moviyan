@@ -16,9 +16,11 @@ import com.aliedu.app.moviyan.MoviyanApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * Keeps the process alive while files download and mirrors progress into the
@@ -121,8 +123,8 @@ class DownloadService : Service() {
 
     private fun humanSpeed(bytesPerSecond: Long): String {
         val mb = bytesPerSecond / 1_048_576.0
-        return if (mb >= 1.0) String.format("%.1f MB/s", mb)
-        else String.format("%.0f KB/s", bytesPerSecond / 1024.0)
+        return if (mb >= 1.0) String.format(Locale.US, "%.1f MB/s", mb)
+        else String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1024.0)
     }
 
     private fun createChannel() {
@@ -142,6 +144,9 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        // The watch loop lives on this scope; without cancelling it the
+        // service leaks a coroutine every time it is recreated.
+        scope.cancel()
         super.onDestroy()
     }
 

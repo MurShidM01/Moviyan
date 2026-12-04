@@ -35,7 +35,12 @@ interface Provider {
 
     suspend fun releases(id: String, season: Int, episode: Int): List<Release>
 
-    suspend fun home(): List<HomeRow> = emptyList()
+    /**
+     * One page of home shelves. Providers that cannot paginate return an empty
+     * list for [page] greater than one, which tells the home screen that it has
+     * reached the end of their catalogue.
+     */
+    suspend fun home(page: Int = 1): List<HomeRow> = emptyList()
 
     suspend fun subtitles(details: MediaDetails, release: Release): List<Subtitle> = emptyList()
 

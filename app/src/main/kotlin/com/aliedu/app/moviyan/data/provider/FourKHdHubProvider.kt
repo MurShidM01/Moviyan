@@ -1,8 +1,10 @@
 package com.aliedu.app.moviyan.data.provider
 
+import android.util.Base64
 import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.Episode
 import com.aliedu.app.moviyan.data.model.Header
@@ -20,7 +22,6 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
-import java.util.Base64
 
 class FourKHdHubProvider : Provider {
     override val kind = ProviderKind.FOURKHDHUB
@@ -37,8 +38,12 @@ class FourKHdHubProvider : Provider {
                 ?: return@mapNotNull null
             val meta = card.selectFirst(".movie-card-meta")?.text().orEmpty()
             val img = card.selectFirst("img")
-            val poster = img?.absUrl("src")?.ifBlank { img.attr("src") }
-                ?: img?.absUrl("data-src")?.ifBlank { img.attr("data-src") }
+            // Cards lazy-load through data-src, so an empty src must not stop
+            // the fallback from being tried.
+            val poster = img?.let {
+                listOf(it.absUrl("src"), it.attr("src"), it.absUrl("data-src"), it.attr("data-src"))
+                    .firstOrNull(String::isNotBlank)
+            }
             CatalogItem(
                 id = MediaId(kind, href),
                 title = Text.cleanTitle(title),
@@ -160,7 +165,7 @@ class FourKHdHubProvider : Provider {
         val referer = base
         for (mirror in release.mirrors) {
             val url = mirror.url
-            val candidates = runCatching {
+            val candidates = runCatchingCancellable {
                 when {
                     url.contains("hubcloud.") -> resolveHubCloud(url)
                     url.contains("hubdrive.") -> resolveHubDrive(url)
@@ -176,7 +181,7 @@ class FourKHdHubProvider : Provider {
                 val headerMap = headers.associate { it.name to it.value }
                 // Never pull the body here: a ranged probe answers with headers
                 // only, so resolving a 2 GB mirror no longer downloads the film.
-                val probe = runCatching { CronetNet.probeResponse(candidate, headerMap) }.getOrNull()
+                val probe = runCatchingCancellable { CronetNet.probeResponse(candidate, headerMap) }.getOrNull()
                 if (probe != null && probe.code in 200..399) {
                     return@withContext PlaybackSource(
                         url = candidate,
@@ -220,16 +225,15 @@ class FourKHdHubProvider : Provider {
     private fun unpackGreenMotors(html: String): String? {
         val payload = extractGreenPayload(html) ?: return null
         return runCatching {
-            val decoder = Base64.getDecoder()
-            val step1 = String(decoder.decode(payload))
-            val step2 = String(decoder.decode(step1))
+            val step1 = String(Base64.decode(payload, Base64.DEFAULT))
+            val step2 = String(Base64.decode(step1, Base64.DEFAULT))
             val step3 = rot13(step2)
-            val step4 = String(decoder.decode(step3))
+            val step4 = String(Base64.decode(step3, Base64.DEFAULT))
             val json = Net.json.parseToJsonElement(step4)
             val inner = (json as? kotlinx.serialization.json.JsonObject)?.get("o")
                 ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                 ?: return null
-            String(decoder.decode(inner))
+            String(Base64.decode(inner, Base64.DEFAULT))
         }.getOrNull()
     }
 

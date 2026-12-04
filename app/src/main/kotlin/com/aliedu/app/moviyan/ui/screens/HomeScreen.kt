@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -40,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -77,6 +80,7 @@ import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,11 +93,29 @@ fun HomeScreen(
 ) {
     LaunchedEffect(Unit) { vm.loadHome() }
 
+    val listState = rememberLazyListState()
+    // Ask for the next page once the last few rows are in view. The view-model
+    // ignores duplicate calls, so this may safely fire on every scroll frame.
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last to info.totalItemsCount
+        }
+            .distinctUntilChanged()
+            .collect { (last, total) ->
+                if (total > 0 && last >= total - 3) vm.loadMoreHome()
+            }
+    }
+
     val palette = LocalMoviyanPalette.current
     val state = vm.home
     val rows = (state as? Loadable.Ready)?.value.orEmpty()
-    val featured = rows.flatMap { it.items }.distinctBy { it.id.key }.take(7)
-    val recent = prefs.history
+    // The same film is carried by several providers, so the hero carousel
+    // must not show it twice just because the ids differ.
+    val featured = rows.flatMap { it.items }
+        .distinctBy { "${it.type}:${it.title.trim().lowercase()}:${it.year.orEmpty()}" }
+        .take(7)
     Box(
         Modifier
             .fillMaxSize()
@@ -105,11 +127,12 @@ fun HomeScreen(
             )
     ) {
         PullToRefreshBox(
-            isRefreshing = state is Loadable.Loading && rows.isNotEmpty(),
+            isRefreshing = vm.homeRefreshing,
             onRefresh = { vm.loadHome(true) },
             modifier = Modifier.fillMaxSize(),
         ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 140.dp),
         ) {
@@ -182,12 +205,51 @@ fun HomeScreen(
                 }
             }
 
+            // Extra pages collect into one quiet grid under a single heading,
+            // instead of repeating the same shelf names with a number attached.
+            if (vm.homeMore.isNotEmpty()) {
+                item {
+                    SectionHead(
+                        index = (rows.size + if (prefs.history.isEmpty()) 1 else 2)
+                            .toString()
+                            .padStart(2, '0'),
+                        title = "More movies",
+                        meta = "${vm.homeMore.size} titles",
+                    )
+                }
+                items(
+                    vm.homeMore.chunked(3),
+                    key = { chunk -> chunk.first().id.key },
+                ) { chunk ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        chunk.forEach { item ->
+                            PosterCard(
+                                item = item,
+                                onClick = { onOpen(item) },
+                                modifier = Modifier.weight(1f),
+                                fillWidth = true,
+                            )
+                        }
+                        repeat(3 - chunk.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
             when (state) {
                 Loadable.Loading -> item { HomeSkeleton() }
                 Loadable.Idle -> item { HomeSkeleton() }
                 is Loadable.Failed -> item { ErrorState(state.message) { vm.loadHome(true) } }
                 is Loadable.Ready -> Unit
             }
+
+            if (rows.isNotEmpty() || vm.homeMore.isNotEmpty()) item { HomePagerFooter(vm) }
 
             item { Spacer(Modifier.height(26.dp)) }
         }
@@ -275,6 +337,66 @@ private fun HomeSkeleton() {
                 }
             }
             Spacer(Modifier.height(26.dp))
+        }
+    }
+}
+
+/**
+ * Quiet end-of-list marker: a spinner while the next page loads, a retry when
+ * it failed, and a plain "caught up" line once the providers run dry.
+ */
+@Composable
+private fun HomePagerFooter(vm: MainViewModel) {
+    val palette = LocalMoviyanPalette.current
+    when {
+        vm.homeLoadingMore -> Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = palette.accent,
+            )
+        }
+
+        vm.homeLoadMoreFailed -> Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 18.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Couldn't load more movies",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "Try again",
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { vm.retryLoadMoreHome() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+
+        vm.homeEndReached -> Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "You're all caught up",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

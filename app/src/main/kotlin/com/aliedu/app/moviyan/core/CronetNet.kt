@@ -135,7 +135,9 @@ object CronetNet {
                     runCatching { builder.addHeader(name, value) }
                 }
             }
-            if (!userAgent.isNullOrBlank()) {
+            // Providers already send a UA tuned for their CDN; a second
+            // User-Agent header makes the request ambiguous.
+            if (!userAgent.isNullOrBlank() && !headers.hasHeader("User-Agent")) {
                 runCatching { builder.addHeader("User-Agent", userAgent) }
             }
             if (body != null) {
@@ -172,7 +174,9 @@ object CronetNet {
     ): Probe? = withTimeoutOrNull(timeoutMs) {
         val cronet = engine ?: return@withTimeoutOrNull null
         suspendCancellableCoroutine { cont ->
-            var settled = false
+            // Callbacks arrive on Cronet's thread while a timeout cancels the
+            // request from another, so settling has to be atomic.
+            val settled = AtomicBoolean(false)
 
             fun probeOf(info: UrlResponseInfo): Probe = Probe(
                 code = info.httpStatusCode,
@@ -180,10 +184,7 @@ object CronetNet {
             )
 
             fun settle(probe: Probe) {
-                if (!settled) {
-                    settled = true
-                    cont.resume(probe)
-                }
+                if (settled.compareAndSet(false, true)) cont.resume(probe)
             }
 
             val callback = object : UrlRequest.Callback() {
@@ -217,10 +218,7 @@ object CronetNet {
                     info: UrlResponseInfo?,
                     error: CronetException,
                 ) {
-                    if (!settled) {
-                        settled = true
-                        cont.resumeWithException(error)
-                    }
+                    if (settled.compareAndSet(false, true)) cont.resumeWithException(error)
                 }
 
                 override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
@@ -237,7 +235,9 @@ object CronetNet {
                 }
             }
             runCatching { builder.addHeader("Range", "bytes=0-0") }
-            if (!userAgent.isNullOrBlank()) runCatching { builder.addHeader("User-Agent", userAgent) }
+            if (!userAgent.isNullOrBlank() && !headers.hasHeader("User-Agent")) {
+                runCatching { builder.addHeader("User-Agent", userAgent) }
+            }
 
             val request = builder.build()
             cont.invokeOnCancellation { runCatching { request.cancel() } }
@@ -376,8 +376,11 @@ object CronetNet {
             }
         }
         // Only set a UA when asked: several media CDNs treat a browser UA as a
-        // hotlink attempt and answer 428/429.
-        if (userAgent != null) runCatching { builder.addHeader("User-Agent", userAgent) }
+        // hotlink attempt and answer 428/429. A UA already supplied by the
+        // source headers wins over the caller's default.
+        if (!userAgent.isNullOrBlank() && !headers.hasHeader("User-Agent")) {
+            runCatching { builder.addHeader("User-Agent", userAgent) }
+        }
 
         val built = builder.build()
         cont.invokeOnCancellation { runCatching { built.cancel() } }
@@ -387,6 +390,9 @@ object CronetNet {
     private fun headerOf(info: UrlResponseInfo, name: String): String? =
         info.allHeaders.entries.firstOrNull { it.key.equals(name, true) }?.value?.firstOrNull()
 }
+
+private fun Map<String, String>.hasHeader(name: String): Boolean =
+    keys.any { it.equals(name, ignoreCase = true) }
 
 /** Carries the HTTP status so callers can retry 429/503 instead of failing hard. */
 class HttpStatusException(val code: Int) : IOException("HTTP $code")

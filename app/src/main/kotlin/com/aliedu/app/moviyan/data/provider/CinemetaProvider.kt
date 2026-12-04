@@ -4,6 +4,7 @@ import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.Episode
@@ -38,7 +39,7 @@ class CinemetaProvider : Provider {
         val q = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
         listOf("movie", "series").map { type ->
             async {
-                runCatching {
+                runCatchingCancellable {
                     val raw = Net.getText("$base/catalog/$type/top/search=$q.json")
                     parseMetas(Net.json.parseToJsonElement(raw))
                 }.getOrDefault(emptyList())
@@ -46,21 +47,31 @@ class CinemetaProvider : Provider {
         }.awaitAll().flatten().distinctBy { it.id.key }
     }
 
-    override suspend fun home(): List<HomeRow> = coroutineScope {
+    override suspend fun home(page: Int): List<HomeRow> = coroutineScope {
+        // Stremio catalogues paginate with a `skip=N` path segment and hand out
+        // 50 titles per page, so page two asks for everything after the first
+        // fifty. This is what the home screen's infinite scroll walks through.
+        val skip = (page.coerceAtLeast(1) - 1) * PAGE_SIZE
+        val suffix = if (skip > 0) "/skip=$skip" else ""
         val shelves = listOf(
-            "Popular Movies" to "$catalogs/top/catalog/movie/top.json",
-            "Popular Series" to "$catalogs/top/catalog/series/top.json",
-            "IMDb Featured" to "$catalogs/imdbRating/catalog/movie/imdbRating.json",
-            "New Releases" to "$catalogs/year/catalog/movie/year.json",
+            "Popular Movies" to "$catalogs/top/catalog/movie/top$suffix.json",
+            "Popular Series" to "$catalogs/top/catalog/series/top$suffix.json",
+            "IMDb Featured" to "$catalogs/imdbRating/catalog/movie/imdbRating$suffix.json",
+            "New Releases" to "$catalogs/year/catalog/movie/year$suffix.json",
         )
         shelves.map { (title, url) ->
             async {
-                val items = runCatching {
+                val items = runCatchingCancellable {
                     parseMetas(Net.json.parseToJsonElement(Net.getText(url)))
                 }.getOrDefault(emptyList())
                 if (items.isEmpty()) null else HomeRow(title, items)
             }
         }.awaitAll().filterNotNull()
+    }
+
+    private companion object {
+        /** Titles Cinemeta returns per catalogue page. */
+        const val PAGE_SIZE = 50
     }
 
     override suspend fun details(id: String): MediaDetails {

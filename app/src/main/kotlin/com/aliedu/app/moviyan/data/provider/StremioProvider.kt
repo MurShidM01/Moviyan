@@ -4,6 +4,7 @@ import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.Episode
@@ -51,7 +52,7 @@ class StremioProvider : Provider {
             val fetched = coroutineScope {
                 types.map { type ->
                     async {
-                        runCatching {
+                        runCatchingCancellable {
                             val raw = Net.getText("$base/catalog/$type/top/search=$encoded.json")
                             val payload = Net.json.parseToJsonElement(raw)
                             parseMetas(payload)
@@ -78,7 +79,7 @@ class StremioProvider : Provider {
         for (addon in addons().filter { it.providesMeta || it.providesCatalog }) {
             val base = baseUrl(addon.manifestUrl)
             for (type in types) {
-                val meta = runCatching {
+                val meta = runCatchingCancellable {
                     val raw = Net.getText("$base/meta/$type/$cleanId.json")
                     val payload = Net.json.parseToJsonElement(raw)
                     payload.obj("meta") ?: (payload as? JsonObject ?: error("bad meta"))
@@ -106,7 +107,7 @@ class StremioProvider : Provider {
         return coroutineScope {
             addons.map { addon ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         val base = baseUrl(addon.manifestUrl)
                         val raw = Net.getText("$base/stream/$type/$streamId.json")
                         val payload = Net.json.parseToJsonElement(raw)

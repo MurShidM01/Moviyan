@@ -113,7 +113,17 @@ class Store(private val context: Context) {
 
     suspend fun setTheme(theme: String) = edit { it[Keys.THEME] = theme }
 
-    suspend fun setProviders(kinds: Set<String>) = edit { it[Keys.PROVIDERS] = kinds.joinToString(",") }
+    /**
+     * Flips one source inside DataStore's own edit transaction. Computing the
+     * new set in the UI from a prefs snapshot lost a switch when two were
+     * tapped quickly, because both wrote the same stale set.
+     */
+    suspend fun toggleProvider(name: String) = edit { p ->
+        val current = p[Keys.PROVIDERS]?.split(',')?.filter { it.isNotBlank() }?.toSet()
+            ?: Prefs().enabledProviders
+        p[Keys.PROVIDERS] =
+            (if (name in current) current - name else current + name).joinToString(",")
+    }
 
     suspend fun setAddons(addons: List<AddonConfig>) {
         AddonRegistry.addons = addons

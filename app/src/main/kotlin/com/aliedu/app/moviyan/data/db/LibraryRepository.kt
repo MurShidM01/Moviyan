@@ -69,7 +69,17 @@ fun HistoryEntity.toEntry(): HistoryEntry {
 
 fun ResumeEntry.toEntity() = ResumeEntity(key, positionMs, durationMs, System.currentTimeMillis())
 
-fun ResumeEntity.toEntry() = ResumeEntry(key, 0, 0, positionMs, durationMs)
+/**
+ * The row only stores the position; the season and episode live in the key
+ * (`<media key>:s<season>e<episode>`), so read them back instead of dropping
+ * them to zero.
+ */
+fun ResumeEntity.toEntry(): ResumeEntry {
+    val match = Regex(":s(\\d+)e(\\d+)$").find(key)
+    val season = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    val episode = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+    return ResumeEntry(key, season, episode, positionMs, durationMs)
+}
 
 /* --------------------------- repository ---------------------------- */
 

@@ -1,6 +1,7 @@
 package com.aliedu.app.moviyan.data.model
 
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 @Serializable
 enum class ProviderKind(val label: String, val short: String) {
@@ -12,8 +13,6 @@ enum class ProviderKind(val label: String, val short: String) {
     DHAKAFLIX("DhakaFlix", "DhakaFlix"),
     ADDONS("Addons", "Addons"),
     LOCAL("On this device", "Local");
-
-    val needsBdix: Boolean get() = this == CIRCLEFT || this == DHAKAFLIX
 }
 
 @Serializable
@@ -136,8 +135,8 @@ data class ReleaseBundle(
 fun formatSize(bytes: Long?): String? {
     if (bytes == null || bytes <= 0) return null
     val gb = bytes / 1_073_741_824.0
-    if (gb >= 1.0) return String.format("%.1f GB", gb)
+    if (gb >= 1.0) return String.format(Locale.US, "%.1f GB", gb)
     val mb = bytes / 1_048_576.0
-    if (mb >= 1.0) return String.format("%.0f MB", mb)
-    return String.format("%.0f KB", bytes / 1024.0)
+    if (mb >= 1.0) return String.format(Locale.US, "%.0f MB", mb)
+    return String.format(Locale.US, "%.0f KB", bytes / 1024.0)
 }

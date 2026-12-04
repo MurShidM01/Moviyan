@@ -1,6 +1,8 @@
 package com.aliedu.app.moviyan.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,7 +63,11 @@ fun MoviyanTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
+            // The composition's view context can be a ContextWrapper (theme
+            // wrapper, preview host), so an unchecked cast to Activity would
+            // crash. Walk the wrappers and simply skip theming if there is no
+            // window to tint.
+            val window = view.context.findActivity()?.window ?: return@SideEffect
             WindowCompat.setDecorFitsSystemWindows(window, false)
             @Suppress("DEPRECATION")
             window.statusBarColor = Color.Transparent.toArgb()
@@ -92,4 +98,10 @@ fun MoviyanTheme(
             content = content,
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

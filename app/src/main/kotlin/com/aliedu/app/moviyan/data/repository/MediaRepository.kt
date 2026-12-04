@@ -18,10 +18,13 @@ import com.aliedu.app.moviyan.data.provider.DramachiProvider
 import com.aliedu.app.moviyan.data.provider.FourKHdHubProvider
 import com.aliedu.app.moviyan.data.provider.MovieBoxProvider
 import com.aliedu.app.moviyan.data.provider.Provider
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.provider.StremioProvider
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 class MediaRepository(private val store: Store) {
     private val all: List<Provider> = listOf(
@@ -43,13 +46,17 @@ class MediaRepository(private val store: Store) {
         val targets = all.filter { it.kind in kinds }
         val results = targets.map { provider ->
             async {
-                runCatching { provider.search(query, 1) }
+                runCatchingCancellable { provider.search(query, 1) }
                     .fold(
                         onSuccess = { provider.kind to it },
                         onFailure = { provider.kind to it },
                     )
             }
         }.awaitAll()
+
+        // A provider can swallow cancellation internally; never publish a
+        // cancelled search over the results of the query that replaced it.
+        currentCoroutineContext().ensureActive()
 
         val items = mutableListOf<CatalogItem>()
         val failures = mutableListOf<ProviderFailure>()
@@ -59,17 +66,37 @@ class MediaRepository(private val store: Store) {
                 else -> failures += ProviderFailure(kind, (value as Throwable).friendly())
             }
         }
-        val deduped = items.distinctBy { it.id.key }
-            .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
-        SearchBundle(deduped, failures)
+        SearchBundle(dedupe(items), failures)
+    }
+
+    /**
+     * Cinemeta and the default Cinemeta addon answer with the same catalogue,
+     * and several sources carry the same film, so the same title would appear
+     * two or three times. Keep the first copy, which comes from the provider
+     * highest in [all].
+     */
+    private fun dedupe(items: List<CatalogItem>): List<CatalogItem> {
+        val kept = mutableListOf<CatalogItem>()
+        items.forEach { item ->
+            val title = normalise(item.title)
+            val duplicate = title.isNotBlank() && kept.any { existing ->
+                existing.type == item.type &&
+                    normalise(existing.title) == title &&
+                    (existing.year == null || item.year == null || existing.year == item.year)
+            }
+            if (!duplicate) kept += item
+        }
+        return kept.sortedByDescending { it.year?.toIntOrNull() ?: 0 }
     }
 
     /** Home shelves from every enabled provider that can build one. */
-    suspend fun home(kinds: Set<ProviderKind>): List<HomeRow> = coroutineScope {
+    suspend fun home(kinds: Set<ProviderKind>, page: Int = 1): List<HomeRow> = coroutineScope {
         val targets = all.filter { it.kind in kinds }
         val shelves = targets.map { provider ->
-            async { runCatching { provider.home() }.getOrDefault(emptyList()) }
+            async { runCatchingCancellable { provider.home(page) }.getOrDefault(emptyList()) }
         }.awaitAll()
+
+        currentCoroutineContext().ensureActive()
 
         val seen = mutableSetOf<String>()
         val rows = mutableListOf<HomeRow>()
@@ -97,7 +124,8 @@ class MediaRepository(private val store: Store) {
         val provider = provider(details.id.provider)
         val s = if (details.isSeries) season else 0
         val e = if (details.isSeries) episode else 0
-        val result = runCatching { provider.releases(details.id.value, s, e) }
+        val result = runCatchingCancellable { provider.releases(details.id.value, s, e) }
+        currentCoroutineContext().ensureActive()
         val releases = result.getOrDefault(emptyList())
         val failures = result.exceptionOrNull()?.let {
             listOf(ProviderFailure(provider.kind, it.friendly()))
@@ -116,21 +144,24 @@ class MediaRepository(private val store: Store) {
         kinds: Set<ProviderKind>?,
     ): ReleaseBundle = coroutineScope {
         val allowed = kinds ?: all.map { it.kind }.toSet()
-        val targets = all.filter {
-            it.kind != ProviderKind.CINEMETA && it.kind in allowed && !it.kind.needsBdix
-        }
+        // Every source the viewer switched on, including the BDIX mirrors:
+        // leaving them out here made those switches half-effective, since a
+        // Cinemeta title never reached them.
+        val targets = all.filter { it.kind != ProviderKind.CINEMETA && it.kind in allowed }
         val s = if (details.isSeries) season else 0
         val e = if (details.isSeries) episode else 0
 
         val found = targets.map { provider ->
             async {
-                runCatching {
+                runCatchingCancellable {
                     val hits = provider.search(details.title, 1)
-                    val match = bestMatch(hits, details) ?: return@runCatching emptyList()
+                    val match = bestMatch(hits, details) ?: return@runCatchingCancellable emptyList()
                     provider.releases(match.id.value, s, e)
                 }.getOrDefault(emptyList())
             }
         }.awaitAll().flatten()
+
+        currentCoroutineContext().ensureActive()
 
         val releases = found
             .distinctBy { it.directUrl ?: "${it.provider}:${it.filename}" }
@@ -169,7 +200,7 @@ class MediaRepository(private val store: Store) {
         // Subtitles are keyed by the source provider's own id; skip them when the
         // title came from Cinemeta and the ids do not line up.
         if (details.id.provider == release.provider) {
-            runCatching { provider.subtitles(details, release) }
+            runCatchingCancellable { provider.subtitles(details, release) }
                 .getOrDefault(emptyList())
                 .let { subtitles += it }
         }

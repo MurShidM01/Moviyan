@@ -1,8 +1,10 @@
 package com.aliedu.app.moviyan
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
@@ -134,8 +136,16 @@ class MainActivity : ComponentActivity() {
                         UpdateDialog(
                             version = update.version,
                             download = vm.updateDownload,
+                            hasApk = update.apk != null,
                             onUpdate = { vm.startUpdateDownload() },
                             onInstall = { vm.installUpdate() },
+                            onOpenRelease = {
+                                runCatching {
+                                    startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(update.url))
+                                    )
+                                }
+                            },
                         )
                     }
                     blockedTitle?.let { title ->

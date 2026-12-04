@@ -5,6 +5,7 @@ import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.int
 import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.AudioTrack
 import com.aliedu.app.moviyan.data.model.CatalogItem
@@ -21,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import java.net.URLEncoder
+import java.util.Locale
 
 class DramachiProvider : Provider {
     override val kind = ProviderKind.DRAMACHI
@@ -82,7 +84,8 @@ class DramachiProvider : Provider {
                             seasonsJson?.obj(key)?.array("versions")?.any { it.str("rip") == r } == true
                         } ?: seasonsJson?.obj(key)?.array("versions")?.firstOrNull()?.str("rip") ?: key
                         val number = leadingSeason(key) ?: 1
-                        val eps = runCatching { fetchEpisodes(titleId, rip) }.getOrDefault(emptyList())
+                        val eps = runCatchingCancellable { fetchEpisodes(titleId, rip) }
+                            .getOrDefault(emptyList())
                         val mapped = eps.mapIndexedNotNull { index, ep ->
                             val fTitle = ep.str("f_title").orEmpty()
                             val num = parseEpisodeNumber(fTitle) ?: (index + 1)
@@ -133,7 +136,7 @@ class DramachiProvider : Provider {
             rip = resolved
                 ?: seasonsJson?.keys?.firstOrNull()
                     ?.let { seasonsJson.obj(it)?.array("versions")?.firstOrNull()?.str("rip") }
-                ?: if (season > 0) "Season %02d".format(season) else "hd Rip"
+                ?: if (season > 0) String.format(Locale.US, "Season %02d", season) else "hd Rip"
         }
 
         val episodes = fetchEpisodes(titleId, rip)
@@ -153,8 +156,10 @@ class DramachiProvider : Provider {
             matched.filter { !it.str("fid").isNullOrBlank() && !it.str("disk").isNullOrBlank() }
                 .map { ep ->
                     async {
-                        runCatching {
-                            val (url, filename) = fileStream(ep.str("fid")!!, ep.str("disk")!!)
+                        runCatchingCancellable {
+                            val fid = ep.str("fid") ?: return@runCatchingCancellable null
+                            val disk = ep.str("disk") ?: return@runCatchingCancellable null
+                            val (url, filename) = fileStream(fid, disk)
                             Release(
                                 provider = kind,
                                 filename = filename,

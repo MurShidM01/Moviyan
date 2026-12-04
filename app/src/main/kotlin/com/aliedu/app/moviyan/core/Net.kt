@@ -44,20 +44,23 @@ object Net {
         url: String,
         headers: Map<String, String> = emptyMap(),
         ua: String = BROWSER_UA,
-    ): HttpResult = CronetNet.fetch(url, "GET", null, headers, ua)
+        timeoutMs: Long = 30_000,
+    ): HttpResult = CronetNet.fetch(url, "GET", null, headers, ua, timeoutMs)
 
     suspend fun getText(
         url: String,
         headers: Map<String, String> = emptyMap(),
         ua: String = BROWSER_UA,
-    ): String = get(url, headers, ua).bodyOrThrow()
+        timeoutMs: Long = 30_000,
+    ): String = get(url, headers, ua, timeoutMs).bodyOrThrow()
 
     suspend fun postJson(
         url: String,
         body: String,
         headers: Map<String, String> = emptyMap(),
         ua: String = BROWSER_UA,
-    ): HttpResult = CronetNet.fetch(url, "POST", body, headers, ua)
+        timeoutMs: Long = 30_000,
+    ): HttpResult = CronetNet.fetch(url, "POST", body, headers, ua, timeoutMs)
 }
 
 fun JsonElement.str(key: String): String? =

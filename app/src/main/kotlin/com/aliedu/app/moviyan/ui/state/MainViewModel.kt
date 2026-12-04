@@ -15,6 +15,7 @@ import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.core.ErrorText
 import com.aliedu.app.moviyan.core.UpdateInstaller
 import com.aliedu.app.moviyan.core.Updates
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.prefs.HistoryEntry
 import com.aliedu.app.moviyan.data.repository.MediaRepository
 import com.aliedu.app.moviyan.data.prefs.Prefs
@@ -40,7 +41,9 @@ import com.aliedu.app.moviyan.data.provider.AddonConfig
 import com.aliedu.app.moviyan.data.provider.AddonRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -81,6 +84,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     var home by mutableStateOf<Loadable<List<HomeRow>>>(Loadable.Idle)
+        private set
+    /** True while a pull-to-refresh runs over a home shelf that is already on screen. */
+    var homeRefreshing by mutableStateOf(false)
+        private set
+    /** True while the next page of shelves is being appended at the bottom. */
+    var homeLoadingMore by mutableStateOf(false)
+        private set
+    /** True once the providers have no further pages to offer. */
+    var homeEndReached by mutableStateOf(false)
+        private set
+    /** True when the last extra page failed, so the footer can offer a retry. */
+    var homeLoadMoreFailed by mutableStateOf(false)
+        private set
+    /**
+     * Everything loaded after the curated first page, flattened for the single
+     * "More movies" grid. Keeping it separate from [home] is what lets the
+     * extra pages grow without repeating or numbering the shelf titles.
+     */
+    var homeMore by mutableStateOf<List<CatalogItem>>(emptyList())
         private set
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
@@ -139,11 +161,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var searchJob: Job? = null
+    private var homeJob: Job? = null
+    private var homeLoadMoreJob: Job? = null
     private var detailsJob: Job? = null
     private var releasesJob: Job? = null
+    private var playJob: Job? = null
     private var resumeJob: Job? = null
     private var downloadBatchJob: Job? = null
+    private var noticeJob: Job? = null
     private var lastHomeAttempt = 0L
+    private var homeRequest = 0
+    /** Highest home page currently on screen; zero until the first load lands. */
+    private var homePage = 0
     private var lastDetailsId: MediaId? = null
 
     init {
@@ -158,9 +187,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged()
                 .collect { names ->
                     val kinds = names.mapNotNull { runCatching { ProviderKind.valueOf(it) }.getOrNull() }
-                        .filterNot { it.needsBdix }
                         .toSet()
-                    if (kinds.isNotEmpty()) searchProviders = kinds
+                    // Mirror the switches exactly, including the empty set:
+                    // otherwise turning every source off left the old chips
+                    // selected and searches still queried them.
+                    searchProviders = kinds
                 }
         }
         viewModelScope.launch {
@@ -170,29 +201,119 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Providers the viewer has left switched on, minus intranet-only ones. */
-    fun activeKinds(): Set<ProviderKind> {
-        val kinds = prefs.value.enabledProviders
+    /** Providers the viewer has left switched on. */
+    fun activeKinds(): Set<ProviderKind> =
+        prefs.value.enabledProviders
             .mapNotNull { runCatching { ProviderKind.valueOf(it) }.getOrNull() }
-            .filterNot { it.needsBdix }
             .toSet()
-        return kinds.ifEmpty {
-            setOf(ProviderKind.MOVIEBOX, ProviderKind.FOURKHDHUB, ProviderKind.CINEMETA)
-        }
-    }
 
     fun loadHome(force: Boolean = false) {
         if (!force && home is Loadable.Ready) return
         if (!force && System.currentTimeMillis() - lastHomeAttempt < 30_000) return
         lastHomeAttempt = System.currentTimeMillis()
-        viewModelScope.launch {
-            home = Loadable.Loading
-            runCatching { repo.home(activeKinds()) }
-                .onSuccess { rows ->
-                    home = if (rows.isEmpty()) Loadable.Failed(ErrorText.EMPTY) else Loadable.Ready(rows)
+        // A provider switch replaces the shelves, so the previous fan-out has
+        // to stop or its late result could overwrite the new one.
+        homeJob?.cancel()
+        // An extra page in flight belongs to the old list; drop it and let the
+        // fresh first page decide where paging starts again.
+        homeLoadMoreJob?.cancel()
+        homeLoadingMore = false
+        homeLoadMoreFailed = false
+        homeEndReached = false
+        val request = ++homeRequest
+        homeJob = viewModelScope.launch {
+            // A refresh keeps the shelves on screen; only a first load shows
+            // the skeleton, so pull-to-refresh no longer blanks the page.
+            val hadRows = (home as? Loadable.Ready)?.value?.isNotEmpty() == true
+            if (hadRows) homeRefreshing = true else home = Loadable.Loading
+            try {
+                val kinds = activeKinds()
+                if (kinds.isEmpty()) {
+                    if (request == homeRequest) {
+                        home = Loadable.Failed("No sources are switched on. Turn one on in Settings.")
+                    }
+                    return@launch
                 }
-                .onFailure { home = Loadable.Failed(ErrorText.of(it)) }
+                val rows = repo.home(kinds)
+                currentCoroutineContext().ensureActive()
+                if (request != homeRequest) return@launch
+                homeMore = emptyList()
+                home = if (rows.isEmpty()) {
+                    homePage = 0
+                    Loadable.Failed(ErrorText.EMPTY)
+                } else {
+                    homePage = 1
+                    Loadable.Ready(rows)
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (t: Throwable) {
+                // A failed refresh must not wipe shelves that are already on
+                // screen; only a cold load has nothing better to show.
+                if (request == homeRequest && !hadRows) home = Loadable.Failed(ErrorText.of(t))
+            } finally {
+                // Only the newest request owns the indicator; an older one
+                // finishing late must not hide the new one's spinner.
+                if (request == homeRequest) homeRefreshing = false
+            }
         }
+    }
+
+    /**
+     * Appends the next page of titles when the viewer nears the bottom. The
+     * curated first-page shelves stay untouched and the new titles collect in
+     * one continuous grid, so nothing on screen shifts and no shelf header is
+     * ever repeated.
+     */
+    fun loadMoreHome() {
+        if (homeLoadingMore || homeEndReached || homeLoadMoreFailed) return
+        // A first load or pull-to-refresh owns the list until it finishes.
+        if (homeJob?.isActive == true) return
+        val current = (home as? Loadable.Ready)?.value ?: return
+        if (current.isEmpty()) return
+        val kinds = activeKinds()
+        if (kinds.isEmpty()) return
+        val next = homePage + 1
+        // A refresh that starts while this page is in flight bumps the counter
+        // and its result wins; this page then throws its own items away.
+        val request = homeRequest
+        homeLoadingMore = true
+        homeLoadMoreJob = viewModelScope.launch {
+            try {
+                val rows = repo.home(kinds, next)
+                currentCoroutineContext().ensureActive()
+                if (request != homeRequest) return@launch
+                val seen = mutableSetOf<String>()
+                (home as? Loadable.Ready)?.value.orEmpty().forEach { row ->
+                    row.items.forEach { seen.add(it.id.key) }
+                }
+                homeMore.forEach { seen.add(it.id.key) }
+                val fresh = rows.flatMap { it.items }.filter { seen.add(it.id.key) }
+                if (fresh.isEmpty()) {
+                    // Every provider answered with titles already on screen.
+                    homeEndReached = true
+                } else {
+                    homePage = next
+                    homeLoadMoreFailed = false
+                    homeMore = homeMore + fresh
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (t: Throwable) {
+                // Keep what is on screen; the footer offers a retry instead of
+                // hammering a dead network on every scroll.
+                if (request == homeRequest) homeLoadMoreFailed = true
+            } finally {
+                if (request == homeRequest) homeLoadingMore = false
+            }
+        }
+    }
+
+    /** Footer retry after the last extra page could not be fetched. */
+    fun retryLoadMoreHome() {
+        if (homeLoadingMore) return
+        homeLoadMoreFailed = false
+        loadMoreHome()
     }
 
     /** Applies the Preferred quality setting, falling back to the best available. */
@@ -228,6 +349,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (!immediate) delay(420)
             search = Loadable.Loading
             val bundle = repo.search(query.trim(), searchProviders)
+            currentCoroutineContext().ensureActive()
             search = if (bundle.items.isEmpty()) {
                 // When every provider fails we say why in plain words; a real
                 // "no matches" keeps the query in the message.
@@ -268,8 +390,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         releases = Loadable.Idle
         resumePoint = null
         detailsJob = viewModelScope.launch {
-            runCatching { repo.details(id) }
+            runCatchingCancellable { repo.details(id) }
                 .onSuccess { d ->
+                    currentCoroutineContext().ensureActive()
                     if (blocked(d)) {
                         details = Loadable.Failed(FAMILY_BLOCKED)
                         return@onSuccess
@@ -302,12 +425,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         releases = Loadable.Loading
         resumeJob?.cancel()
         resumeJob = viewModelScope.launch {
-            resumePoint = runCatching {
+            resumePoint = runCatchingCancellable {
                 container.library.resumeFor(resumeKey(d.id, season, episode))
             }.getOrNull()
         }
         releasesJob = viewModelScope.launch {
             val bundle = repo.releases(d, season, episode, activeKinds())
+            currentCoroutineContext().ensureActive()
             releases = if (bundle.releases.isEmpty()) {
                 Loadable.Failed(
                     bundle.failures.firstOrNull()?.let { ErrorText.of(it.message) } ?: ErrorText.NO_SOURCES
@@ -327,10 +451,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val bundle = (releases as? Loadable.Ready)?.value?.releases.orEmpty()
         playbackReleases = bundle.ifEmpty { listOf(release) }
         startFromResume = resume
-        viewModelScope.launch {
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
             resolvingRelease = release
             resolveError = null
-            val source = runCatching { repo.resolve(release, d) }.getOrNull()
+            val source = runCatchingCancellable { repo.resolve(release, d) }.getOrNull()
+            currentCoroutineContext().ensureActive()
             if (source == null) {
                 resolveError = "This source could not be resolved. Try another mirror."
                 resolvingRelease = null
@@ -351,10 +477,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val targetSeason = next?.season ?: nextSeason?.number ?: return
         val targetEpisode = next?.number ?: nextSeason?.episodes?.firstOrNull()?.number ?: return
 
-        viewModelScope.launch {
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
             resolvingRelease = Release(provider = details.id.provider, filename = "next")
             startFromResume = false
             val bundle = repo.releases(details, targetSeason, targetEpisode, activeKinds())
+            currentCoroutineContext().ensureActive()
             val best = bestRelease(bundle)
             if (best == null) {
                 resolveError = "No source for the next episode"
@@ -364,7 +492,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             selectedSeason = targetSeason
             selectedEpisode = targetEpisode
             playbackReleases = bundle.releases.ifEmpty { listOf(best) }
-            val source = runCatching { repo.resolve(best, details) }.getOrNull()
+            val source = runCatchingCancellable { repo.resolve(best, details) }.getOrNull()
+            currentCoroutineContext().ensureActive()
             if (source == null) {
                 resolveError = "Could not resolve the next episode"
                 resolvingRelease = null
@@ -377,6 +506,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun consumePlayback() {
+        // A resolve that finishes after the viewer left would otherwise open
+        // the player again on its own.
+        playJob?.cancel()
+        resolvingRelease = null
         playback = null
         playbackSource = null
         playbackReleases = emptyList()
@@ -386,7 +519,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val d = (details as? Loadable.Ready)?.value ?: return
         resumeJob?.cancel()
         resumeJob = viewModelScope.launch {
-            resumePoint = runCatching {
+            resumePoint = runCatchingCancellable {
                 container.library.resumeFor(resumeKey(d.id, selectedSeason, selectedEpisode))
             }.getOrNull()
         }
@@ -410,7 +543,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             localVideos = Loadable.Loading
-            localVideos = runCatching { LocalVideos.query(getApplication()) }
+            localVideos = runCatchingCancellable { LocalVideos.query(getApplication()) }
                 .fold(
                     onSuccess = { Loadable.Ready(it) },
                     onFailure = { Loadable.Failed(ErrorText.of(it)) },
@@ -428,10 +561,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (localRefreshing) return
         viewModelScope.launch {
             localRefreshing = true
-            runCatching { LocalVideos.query(getApplication()) }
-                .onSuccess { localVideos = Loadable.Ready(it) }
-                .onFailure { localVideos = Loadable.Failed(ErrorText.of(it)) }
-            localRefreshing = false
+            try {
+                runCatchingCancellable { LocalVideos.query(getApplication()) }
+                    .onSuccess { localVideos = Loadable.Ready(it) }
+                    .onFailure {
+                        // Keep the list that is already on screen; a failed
+                        // rescan should not erase the viewer's library.
+                        if (localVideos !is Loadable.Ready) {
+                            localVideos = Loadable.Failed(ErrorText.of(it))
+                        }
+                    }
+            } finally {
+                localRefreshing = false
+            }
         }
     }
 
@@ -566,8 +708,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.clearHistory()
     }
 
-    fun setProviders(names: Set<String>) = viewModelScope.launch {
-        store.setProviders(names)
+    fun toggleProvider(name: String) = viewModelScope.launch {
+        store.toggleProvider(name)
+        // Home is built from the enabled sources. Invalidate the shelves and
+        // let the next visit rebuild them; forcing a load here would race the
+        // DataStore emission and read the previous set.
+        homeLoadMoreJob?.cancel()
+        home = Loadable.Idle
+        homeMore = emptyList()
+        homeLoadingMore = false
+        homeLoadMoreFailed = false
+        homeEndReached = false
+        homePage = 0
+        lastHomeAttempt = 0L
     }
 
     fun saveAddons(addons: List<AddonConfig>) = viewModelScope.launch { store.setAddons(addons) }
@@ -590,19 +743,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         downloadBatchJob?.cancel()
         downloadBatchJob = viewModelScope.launch {
             downloadBusy = true
-            val targets = releases.distinctBy { "${it.provider}:${it.filename}" }
-            var added = 0
-            targets.forEachIndexed { index, release ->
-                downloadNotice = "Adding ${index + 1} of ${targets.size}…"
-                if (queueDownload(d, release)) added++
+            try {
+                val targets = releases.distinctBy { "${it.provider}:${it.filename}" }
+                var added = 0
+                targets.forEachIndexed { index, release ->
+                    downloadNotice = "Adding ${index + 1} of ${targets.size}…"
+                    if (queueDownload(d, release)) added++
+                }
+                downloadNotice = when {
+                    added == 0 -> "None of these sources could be downloaded"
+                    added == 1 -> "Download added"
+                    else -> "$added downloads added"
+                }
+                clearNoticeLater()
+            } finally {
+                downloadBusy = false
             }
-            downloadBusy = false
-            downloadNotice = when {
-                added == 0 -> "None of these sources could be downloaded"
-                added == 1 -> "Download added"
-                else -> "$added downloads added"
-            }
-            clearNoticeLater()
         }
     }
 
@@ -625,36 +781,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         downloadBatchJob?.cancel()
         downloadBatchJob = viewModelScope.launch {
             downloadBusy = true
-            val ordered = episodes.distinct().sorted()
-            var added = 0
-            ordered.forEachIndexed { index, episode ->
-                downloadNotice = "Adding ${index + 1} of ${ordered.size}…"
-                val bundle = runCatching {
-                    repo.releases(d, season, episode, activeKinds())
-                }.getOrNull() ?: return@forEachIndexed
-                val picks = if (qualities.isEmpty()) {
-                    listOfNotNull(bestRelease(bundle))
-                } else {
-                    qualities.mapNotNull { wanted ->
-                        bundle.releases.firstOrNull { it.quality?.equals(wanted, true) == true }
-                    }.ifEmpty { listOfNotNull(bestRelease(bundle)) }
+            try {
+                val ordered = episodes.distinct().sorted()
+                var added = 0
+                ordered.forEachIndexed { index, episode ->
+                    downloadNotice = "Adding ${index + 1} of ${ordered.size}…"
+                    val bundle = runCatchingCancellable {
+                        repo.releases(d, season, episode, activeKinds())
+                    }.getOrNull() ?: return@forEachIndexed
+                    val picks = if (qualities.isEmpty()) {
+                        listOfNotNull(bestRelease(bundle))
+                    } else {
+                        qualities.mapNotNull { wanted ->
+                            bundle.releases.firstOrNull { it.quality?.equals(wanted, true) == true }
+                        }.ifEmpty { listOfNotNull(bestRelease(bundle)) }
+                    }
+                    picks.forEach { release -> if (queueDownload(d, release)) added++ }
                 }
-                picks.forEach { release -> if (queueDownload(d, release)) added++ }
+                downloadNotice = when {
+                    added == 0 -> "None of these sources could be downloaded"
+                    added == 1 -> "Download added"
+                    else -> "$added downloads added"
+                }
+                clearNoticeLater()
+            } finally {
+                downloadBusy = false
             }
-            downloadBusy = false
-            downloadNotice = when {
-                added == 0 -> "None of these sources could be downloaded"
-                added == 1 -> "Download added"
-                else -> "$added downloads added"
-            }
-            clearNoticeLater()
         }
     }
 
     private suspend fun queueDownload(d: MediaDetails, release: Release): Boolean {
-        val source = runCatching { repo.resolve(release, d) }.getOrNull() ?: return false
+        val source = runCatchingCancellable { repo.resolve(release, d) }.getOrNull() ?: return false
         if (!container.downloads.isDownloadable(source.url, source.headers)) return false
-        return runCatching { container.downloads.enqueue(d, release, source) }.getOrDefault(false)
+        return runCatchingCancellable { container.downloads.enqueue(d, release, source) }
+            .getOrDefault(false)
     }
 
     fun pauseDownload(id: String) = container.downloads.pause(id)
@@ -672,7 +832,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Drops completed rows whose file is no longer on disk. */
     fun verifyDownloads() {
-        viewModelScope.launch { runCatching { container.downloads.verifyFiles() } }
+        viewModelScope.launch { runCatchingCancellable { container.downloads.verifyFiles() } }
     }
 
     fun dismissDownloadNotice() {
@@ -700,7 +860,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearNoticeLater() {
-        viewModelScope.launch {
+        // Cancel the previous timer, otherwise an older notice's timer can
+        // clear a newer message before the viewer has read it.
+        noticeJob?.cancel()
+        noticeJob = viewModelScope.launch {
             delay(4200)
             downloadNotice = null
         }

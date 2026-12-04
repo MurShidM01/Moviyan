@@ -24,6 +24,13 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
+ * Intranet hosts answer instantly when they are reachable and simply never
+ * answer when the phone is off the BDIX network. The default 30s per request
+ * would make a details page hang for minutes, so BDIX calls fail fast.
+ */
+private const val BDIX_TIMEOUT_MS = 8_000L
+
+/**
  * CircleFTP: JSON API hosted on the BDIX intranet. Only reachable from a BDIX connection.
  */
 class CircleFtpProvider : Provider {
@@ -33,7 +40,7 @@ class CircleFtpProvider : Provider {
 
     override suspend fun search(query: String, page: Int): List<CatalogItem> {
         val url = "$base/posts?searchTerm=${URLEncoder.encode(query, "UTF-8")}&order=desc"
-        val payload = Net.json.parseToJsonElement(Net.getText(url))
+        val payload = Net.json.parseToJsonElement(Net.getText(url, timeoutMs = BDIX_TIMEOUT_MS))
         return payload.array("posts").mapNotNull { post ->
             val id = post.str("id") ?: post.int("id")?.toString() ?: return@mapNotNull null
             val image = post.str("image") ?: post.str("imageSm")
@@ -49,7 +56,7 @@ class CircleFtpProvider : Provider {
     }
 
     private suspend fun post(id: String): JsonElement =
-        Net.json.parseToJsonElement(Net.getText("$base/posts/$id"))
+        Net.json.parseToJsonElement(Net.getText("$base/posts/$id", timeoutMs = BDIX_TIMEOUT_MS))
 
     override suspend fun details(id: String): MediaDetails {
         val json = post(id)
@@ -135,7 +142,7 @@ class DhakaFlixProvider : Provider {
                 }
             }.toString()
             try {
-                val resp = Net.postJson(base + path, body)
+                val resp = Net.postJson(base + path, body, timeoutMs = BDIX_TIMEOUT_MS)
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val payload = Net.json.parseToJsonElement(resp.body)
                 val results = payload.array("search").mapNotNull { item ->
@@ -154,6 +161,12 @@ class DhakaFlixProvider : Provider {
                     )
                 }.distinctBy { it.id.value }
                 if (results.isNotEmpty()) return results
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                // A cancelled search must stop here instead of probing the
+                // remaining mirrors after the caller has moved on. A timeout
+                // of one mirror is a normal failure and moves to the next.
+                if (cancel !is kotlinx.coroutines.TimeoutCancellationException) throw cancel
+                lastError = cancel
             } catch (t: Throwable) {
                 lastError = t
             }
@@ -183,7 +196,7 @@ class DhakaFlixProvider : Provider {
                 put("what", 1)
             }
         }.toString()
-        val resp = Net.postJson(base + apiHref, body)
+        val resp = Net.postJson(base + apiHref, body, timeoutMs = BDIX_TIMEOUT_MS)
         if (!resp.isSuccessful) error("HTTP ${resp.code}")
         val payload = Net.json.parseToJsonElement(resp.body)
         return payload.array("items").mapNotNull { item ->
