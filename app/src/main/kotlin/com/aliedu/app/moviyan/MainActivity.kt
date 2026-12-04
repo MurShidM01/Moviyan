@@ -295,6 +295,15 @@ private fun MoviyanRoot(vm: MainViewModel) {
                         vm.openDetails(item.id)
                         nav.navigate("details/${encodeKey(item.id.key)}")
                     },
+                    onSwitchAudio = { id ->
+                        // The dub is its own subject, so the route has to move
+                        // with it; replacing the entry keeps Back going to the
+                        // page the viewer came from, not the previous audio.
+                        vm.openDetails(id)
+                        nav.navigate("details/${encodeKey(id.key)}") {
+                            popUpTo("details/{key}") { inclusive = true }
+                        }
+                    },
                 )
             }
 

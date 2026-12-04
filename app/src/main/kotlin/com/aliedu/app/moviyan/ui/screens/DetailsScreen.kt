@@ -58,8 +58,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.data.model.AudioTrack
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.MediaId
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.ReleaseBundle
 import com.aliedu.app.moviyan.data.model.formatSize
@@ -90,6 +92,7 @@ fun DetailsScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
     onOpen: (CatalogItem) -> Unit,
+    onSwitchAudio: (MediaId) -> Unit,
 ) {
     val state = vm.details
     val prefs by vm.prefs.collectAsStateWithLifecycle()
@@ -168,7 +171,13 @@ fun DetailsScreen(
                     }
 
                     item {
-                        ResourcesBlock(vm, d, resourcesOpen) { resourcesOpen = !resourcesOpen }
+                        ResourcesBlock(
+                            vm = vm,
+                            d = d,
+                            expanded = resourcesOpen,
+                            onToggle = { resourcesOpen = !resourcesOpen },
+                            onSwitchAudio = onSwitchAudio,
+                        )
                     }
 
                     item { ForYouBlock(vm, onOpen) }
@@ -420,6 +429,7 @@ private fun ResourcesBlock(
     d: MediaDetails,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onSwitchAudio: (MediaId) -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
     val state = vm.releases
@@ -488,6 +498,19 @@ private fun ResourcesBlock(
                 Modifier.padding(top = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Dubbed subjects are separate entries on MovieBox, so the
+                // picker simply re-opens the same title with the chosen audio.
+                if (d.dubs.size > 1) {
+                    AudioPicker(
+                        dubs = d.dubs,
+                        currentId = d.id.value,
+                        onSelect = { dub ->
+                            if (dub.subjectId != d.id.value) {
+                                onSwitchAudio(MediaId(d.id.provider, dub.subjectId))
+                            }
+                        },
+                    )
+                }
                 when (state) {
                     Loadable.Idle, Loadable.Loading -> Row(
                         Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
@@ -555,6 +578,53 @@ private fun ResourcesBlock(
 }
 
 @Composable
+private fun AudioPicker(
+    dubs: List<AudioTrack>,
+    currentId: String,
+    onSelect: (AudioTrack) -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        Eyebrow("Select audio", color = palette.accent)
+        Spacer(Modifier.height(10.dp))
+        dubs.chunked(2).forEachIndexed { rowIndex, row ->
+            if (rowIndex > 0) Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                row.forEach { dub ->
+                    val selected = dub.subjectId == currentId
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) palette.accent.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            )
+                            .clickable(enabled = !selected) { onSelect(dub) }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            dub.language,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) palette.accent
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
 private fun DownloadNotice(notice: String, onDismiss: () -> Unit) {
     Row(
         Modifier
@@ -599,16 +669,24 @@ private fun ForYouBlock(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
             title = "For You",
             meta = if (items.size == 1) "1 title picked for you" else "${items.size} titles picked for you",
         )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(items, key = { it.id.key }) { item ->
-                PosterCard(
-                    item = item,
-                    onClick = { onOpen(item) },
-                    width = 118.dp,
-                )
+        // Same three-column rhythm as the "More movies" grid on Home, so the
+        // page scrolls down instead of trapping a sideways carousel.
+        items.chunked(3).forEach { chunk ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                chunk.forEach { item ->
+                    PosterCard(
+                        item = item,
+                        onClick = { onOpen(item) },
+                        modifier = Modifier.weight(1f),
+                        fillWidth = true,
+                    )
+                }
+                repeat(3 - chunk.size) { Spacer(Modifier.weight(1f)) }
             }
         }
         Spacer(Modifier.height(18.dp))
