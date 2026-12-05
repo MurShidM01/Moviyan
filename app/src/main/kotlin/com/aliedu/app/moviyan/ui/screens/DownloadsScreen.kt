@@ -58,6 +58,7 @@ import com.aliedu.app.moviyan.ui.components.EmptyState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.Segmented
+import com.aliedu.app.moviyan.ui.components.qualityLabel
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
@@ -79,6 +80,7 @@ fun DownloadsScreen(vm: MainViewModel) {
     var swipeTotal by remember { mutableFloatStateOf(0f) }
 
     val active = downloads.count { it.isActive || it.isPaused || it.isFailed }
+    val running = downloads.count { it.isActive }
     val done = downloads.count { it.isComplete }
 
     val visible = when (filter) {
@@ -138,14 +140,14 @@ fun DownloadsScreen(vm: MainViewModel) {
                 onSelect = { filter = it },
             )
             val paused = downloads.count { it.isPaused || it.isFailed }
-            if (active > 0 || paused > 0) {
+            if (running > 0 || paused > 0) {
                 Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (active > 0) {
+                    if (running > 0) {
                         Text(
                             "Pause all",
                             style = MaterialTheme.typography.labelMedium,
@@ -156,7 +158,7 @@ fun DownloadsScreen(vm: MainViewModel) {
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
-                    if (active > 0 && paused > 0) Spacer(Modifier.width(10.dp))
+                    if (running > 0 && paused > 0) Spacer(Modifier.width(10.dp))
                     if (paused > 0) {
                         Text(
                             "Resume all",
@@ -270,11 +272,14 @@ private fun DownloadRow(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    buildString {
-                        if (e.season > 0) append("S${e.season}E${e.episode} · ")
-                        e.quality?.let { append("$it · ") }
-                        append(formatBytes(item.liveTotal.takeIf { it > 0 } ?: e.totalBytes))
-                    },
+                    buildList {
+                        if (e.season > 0) add("S${e.season}E${e.episode}")
+                        e.quality?.takeIf { it.isNotBlank() }?.let { add(qualityLabel(it)) }
+                        // A queued row has no total yet; printing "0 MB" there
+                        // read like a broken download.
+                        val total = item.liveTotal.takeIf { it > 0 } ?: e.totalBytes
+                        if (total > 0) add(formatBytes(total))
+                    }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -86,6 +86,12 @@ object UpdateInstaller {
             partial.delete()
             error("Download was empty")
         }
+        // A truncated APK installs as "app not installed" with no explanation,
+        // so refuse it here where the message can still be useful.
+        if (total > 0 && received != total) {
+            partial.delete()
+            error("Download was incomplete")
+        }
         if (!partial.renameTo(target)) {
             partial.copyTo(target, overwrite = true)
             partial.delete()

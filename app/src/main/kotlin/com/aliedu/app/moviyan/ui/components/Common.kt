@@ -903,7 +903,8 @@ fun FamilyMask() {
 
 /** The one message a blocked tap gets: no code, no provider name, no drama. */
 @Composable
-fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {    AlertDialog(
+fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {
+    AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Family mode is on") },
@@ -918,6 +919,48 @@ fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {    AlertDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("OK", color = LocalMoviyanPalette.current.accent)
+            }
+        },
+    )
+}
+
+/**
+ * Two-step confirmation for something that cannot be undone, such as clearing
+ * the whole watch history.
+ */
+@Composable
+fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text(title) },
+        text = {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                }
+            ) {
+                Text(confirmLabel, color = palette.accent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
     )

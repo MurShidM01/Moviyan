@@ -79,8 +79,11 @@ import com.aliedu.app.moviyan.ui.theme.FabShape
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.onAccent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -480,7 +483,13 @@ private fun HeroCarousel(items: List<CatalogItem>, onOpen: (CatalogItem) -> Unit
         if (items.size <= 1) return@LaunchedEffect
         while (true) {
             delay(7000)
-            pager.animateScrollToPage((pager.currentPage + 1) % items.size, animationSpec = tween(750))
+            try {
+                pager.animateScrollToPage((pager.currentPage + 1) % items.size, animationSpec = tween(750))
+            } catch (cancel: CancellationException) {
+                // A finger on the pager cancels the running animation. Only
+                // stop when the screen itself is gone; otherwise keep rotating.
+                if (!currentCoroutineContext().isActive) throw cancel
+            }
         }
     }
 

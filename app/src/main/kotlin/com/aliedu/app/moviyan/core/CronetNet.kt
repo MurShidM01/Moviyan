@@ -387,7 +387,9 @@ object CronetNet {
 
         val built = builder.build()
         cont.invokeOnCancellation { runCatching { built.cancel() } }
-        built.start()
+        // A request that never starts must still close the file handle; letting
+        // start() throw out of the suspend block leaks the RandomAccessFile.
+        runCatching { built.start() }.onFailure { fail(it) }
     }
 
     private fun headerOf(info: UrlResponseInfo, name: String): String? =

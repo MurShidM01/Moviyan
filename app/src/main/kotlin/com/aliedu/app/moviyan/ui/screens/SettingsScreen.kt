@@ -45,6 +45,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +74,7 @@ import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.data.provider.AddonConfig
 import com.aliedu.app.moviyan.ui.state.UpdateState
 import com.aliedu.app.moviyan.ui.state.MainViewModel
+import com.aliedu.app.moviyan.ui.components.ConfirmDialog
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.Hairline
 import com.aliedu.app.moviyan.ui.components.Pressable
@@ -92,6 +94,11 @@ fun SettingsScreen(vm: MainViewModel) {
     var addonUrl by remember { mutableStateOf("") }
     var addonError by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    // The slider drags at frame rate; writing DataStore on every pixel made the
+    // drag stutter. Keep the value locally and commit once the finger lifts.
+    var subtitleScale by remember { mutableStateOf(prefs.subtitleScale) }
+    LaunchedEffect(prefs.subtitleScale) { subtitleScale = prefs.subtitleScale }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -357,14 +364,15 @@ fun SettingsScreen(vm: MainViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Subtitle size", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                     Text(
-                        "${(prefs.subtitleScale * 100).toInt()}%",
+                        "${(subtitleScale * 100).toInt()}%",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.accent,
                     )
                 }
                 Slider(
-                    value = prefs.subtitleScale,
-                    onValueChange = { vm.setSubtitleScale(it) },
+                    value = subtitleScale,
+                    onValueChange = { subtitleScale = it },
+                    onValueChangeFinished = { vm.setSubtitleScale(subtitleScale) },
                     valueRange = 0.7f..1.6f,
                     colors = SliderDefaults.colors(
                         thumbColor = palette.accent,
@@ -411,7 +419,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { vm.clearHistory() }
+                        .clickable { confirmClear = true }
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -501,6 +509,16 @@ fun SettingsScreen(vm: MainViewModel) {
             )
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    if (confirmClear) {
+        ConfirmDialog(
+            title = "Clear watch history?",
+            message = "This removes your progress and Continue watching for every title. Your watchlist stays.",
+            confirmLabel = "Clear",
+            onConfirm = { vm.clearHistory() },
+            onDismiss = { confirmClear = false },
+        )
     }
 }
 

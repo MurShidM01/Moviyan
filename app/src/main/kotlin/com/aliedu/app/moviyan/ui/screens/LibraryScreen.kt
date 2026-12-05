@@ -76,6 +76,7 @@ import com.aliedu.app.moviyan.data.local.LocalVideos
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.formatSize
 import com.aliedu.app.moviyan.data.prefs.HistoryEntry
+import com.aliedu.app.moviyan.ui.components.ConfirmDialog
 import com.aliedu.app.moviyan.ui.components.EmptyState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.PosterCard
@@ -110,6 +111,7 @@ fun LibraryScreen(
 
     var hasVideoAccess by remember { mutableStateOf(LocalVideos.hasPermission(context)) }
     var askedOnce by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -218,10 +220,20 @@ fun LibraryScreen(
                 else -> historySection(
                     history = visibleHistory,
                     onHistory = onHistory,
-                    onClear = { vm.clearHistory() },
+                    onClear = { confirmClear = true },
                 )
             }
         }
+    }
+
+    if (confirmClear) {
+        ConfirmDialog(
+            title = "Clear watch history?",
+            message = "This removes your progress and Continue watching for every title. Your watchlist stays.",
+            confirmLabel = "Clear",
+            onConfirm = { vm.clearHistory() },
+            onDismiss = { confirmClear = false },
+        )
     }
 }
 

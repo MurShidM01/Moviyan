@@ -87,6 +87,14 @@ interface DownloadDao {
     @Query("UPDATE downloads SET status = :status, error = :error, updatedAt = :now WHERE id = :id")
     suspend fun setStatus(id: String, status: String, error: String?, now: Long = System.currentTimeMillis())
 
+    /**
+     * Pause without racing a finish: a download that completed while the tap
+     * was travelling must stay COMPLETED, or resuming it would fetch the file
+     * a second time.
+     */
+    @Query("UPDATE downloads SET status = 'PAUSED', error = NULL, updatedAt = :now WHERE id = :id AND status != 'COMPLETED'")
+    suspend fun pause(id: String, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE downloads SET totalBytes = :total, updatedAt = :now WHERE id = :id")
     suspend fun setTotal(id: String, total: Long, now: Long = System.currentTimeMillis())
 

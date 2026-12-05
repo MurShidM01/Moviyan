@@ -55,11 +55,6 @@ class MovieBoxApi {
 
     val userAgent: String get() = identity.userAgent
 
-    private fun tokenValid(): Boolean {
-        val t = token ?: return false
-        return t.isNotBlank() && (tokenExpiry == 0L || System.currentTimeMillis() / 1000 + 60 < tokenExpiry)
-    }
-
     private fun parseJwtExp(jwt: String): Long {
         return runCatching {
             val payload = jwt.split('.').getOrNull(1) ?: return 0
@@ -81,7 +76,14 @@ class MovieBoxApi {
     }
 
     private suspend fun ensureToken(): String {
-        if (tokenValid()) return token!!
+        // Read the volatile field once: another request may clear it between a
+        // validity check and a `token!!`, which would crash instead of logging in.
+        val cached = token
+        if (cached != null && cached.isNotBlank() &&
+            (tokenExpiry == 0L || System.currentTimeMillis() / 1000 + 60 < tokenExpiry)
+        ) {
+            return cached
+        }
         return login()
     }
 
@@ -354,8 +356,15 @@ class MovieBoxApi {
         return Release(
             provider = ProviderKind.MOVIEBOX,
             filename = item.str("fileName") ?: item.str("title") ?: "Unknown Release",
-            quality = item.str("resolution")?.let { if (it.endsWith("p")) it else "${it}p" }
-                ?: item.int("resolution")?.let { "${it}p" },
+            // The API mixes "1080" with "4K"; appending "p" blindly turned the
+            // latter into "4Kp", which then ranked below a 1080p file.
+            quality = item.str("resolution")?.let { raw ->
+                val clean = raw.trim()
+                when {
+                    clean.endsWith("p", true) || !clean.all(Char::isDigit) -> clean
+                    else -> "${clean}p"
+                }
+            } ?: item.int("resolution")?.let { "${it}p" },
             codec = item.str("codecName") ?: item.str("codec"),
             language = item.str("language") ?: item.str("lanName"),
             sizeBytes = item.long("size") ?: com.aliedu.app.moviyan.core.Text.parseSize(item.str("size")),
@@ -383,7 +392,14 @@ class MovieBoxApi {
             map["resourceLink"] = JsonPrimitive(url)
             map["se"] = JsonPrimitive(0)
             map["ep"] = JsonPrimitive(0)
-            listOf("firstSize" to "size", "codecName" to "codecName", "resourceId" to "resourceId", "uploadBy" to "uploadBy")
+            listOf(
+                "firstSize" to "size",
+                "codecName" to "codecName",
+                "resourceId" to "resourceId",
+                "uploadBy" to "uploadBy",
+                "language" to "language",
+                "lanName" to "lanName",
+            )
                 .forEach { (from, to) -> (d as? JsonObject)?.get(from)?.let { map[to] = it } }
             com.aliedu.app.moviyan.core.Text.resolutionFromLink(source)?.let { map["resolution"] = JsonPrimitive(it) }
             items += JsonObject(map)
@@ -423,6 +439,10 @@ class MovieBoxApi {
                         },
                         quality = "${res}p",
                         codec = codec,
+                        // Carrying the language lets the details panel list the
+                        // audio even when the title has no dub subjects.
+                        language = stream.str("language") ?: stream.str("lanName")
+                            ?: payload.str("language"),
                         sizeBytes = size,
                         season = season.takeIf { it > 0 },
                         episode = episode.takeIf { it > 0 },

@@ -580,6 +580,9 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                                 val now = System.currentTimeMillis()
                                 if (now - lastTap < 300) {
                                     lastTap = 0
+                                    // The first tap of the pair queued a toggle;
+                                    // this seek replaces it, so cancel the timer.
+                                    tapToken++
                                     val forward = start.x > screenW / 2f
                                     val target = (player.currentPosition + if (forward) 10_000 else -10_000)
                                         .coerceIn(0, duration.coerceAtLeast(0))
@@ -846,7 +849,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                                 if (release.provider == ProviderKind.LOCAL) {
                                     append("  ·  On this device")
                                 } else {
-                                    append("  ·  ").append(release.quality ?: "HD")
+                                    append("  ·  ").append(qualityLabel(release))
                                     release.codec?.let { append("  ·  $it") }
                                 }
                             },

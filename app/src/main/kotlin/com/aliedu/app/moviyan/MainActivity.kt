@@ -241,6 +241,8 @@ private fun MoviyanRoot(vm: MainViewModel) {
                     vm = vm,
                     prefs = prefs,
                     onOpen = { item ->
+                        // Start the load before the route composes, so the new
+                        // screen never shows the previous title for a frame.
                         vm.openDetails(item.id)
                         nav.navigate("details/${encodeKey(item.id.key)}")
                     },
@@ -288,7 +290,10 @@ private fun MoviyanRoot(vm: MainViewModel) {
                     val provider = runCatching { ProviderKind.valueOf(key.substringBefore(':')) }.getOrNull()
                     val value = key.substringAfter(':', "")
                     if (provider != null && value.isNotBlank()) {
-                        vm.openDetails(com.aliedu.app.moviyan.data.model.MediaId(provider, value))
+                        val id = com.aliedu.app.moviyan.data.model.MediaId(provider, value)
+                        // A tap already asked for this title before navigating;
+                        // only a deep link or a restored screen needs the load.
+                        if (!vm.isShowing(id)) vm.openDetails(id)
                     }
                 }
                 DetailsScreen(

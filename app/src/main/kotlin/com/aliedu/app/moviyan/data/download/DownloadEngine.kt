@@ -147,7 +147,23 @@ class DownloadEngine(
             append(":").append(release.resourceId ?: release.filename.hashCode())
         }
         val existing = dao.get(id)
-        if (existing != null && existing.status != DownloadStatus.FAILED) return true
+        when (existing?.status) {
+            // Already queued, running or done: tapping download again must not
+            // restart or duplicate it.
+            DownloadStatus.COMPLETED,
+            DownloadStatus.QUEUED,
+            DownloadStatus.DOWNLOADING -> return true
+
+            // Paused rows keep their partial file, so the right action is to
+            // pick the transfer back up rather than overwrite the row.
+            DownloadStatus.PAUSED -> {
+                resume(id)
+                return true
+            }
+
+            // FAILED or no row at all: queue it fresh below.
+            else -> Unit
+        }
 
         val ext = extensionOf(source)
         val name = relativePathFor(details, release, ext)
@@ -186,7 +202,7 @@ class DownloadEngine(
     fun pause(id: String) {
         jobs.remove(id)?.cancel()
         scope.launch(Dispatchers.IO) {
-            dao.setStatus(id, DownloadStatus.PAUSED, null)
+            dao.pause(id)
             live.update { it - id }
         }
     }

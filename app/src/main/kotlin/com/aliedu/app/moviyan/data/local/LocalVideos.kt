@@ -149,12 +149,13 @@ object LocalVideos {
     private fun folderLabel(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val trimmed = raw.trimEnd('/')
-        val name = if (trimmed.contains('/')) {
-            trimmed.substringAfterLast('/')
-        } else {
-            // Pre-Q returns an absolute file path in DATA.
-            File(trimmed).parentFile?.name ?: trimmed
+        val name = when {
+            // Pre-Q returns an absolute file path in DATA, so the folder is the
+            // parent; Q+ returns a RELATIVE_PATH such as "Movies/Moviyan/".
+            trimmed.startsWith("/") -> File(trimmed).parentFile?.name
+            trimmed.contains('/') -> trimmed.substringAfterLast('/')
+            else -> trimmed
         }
-        return name.takeIf { it.isNotBlank() }
+        return name?.takeIf { it.isNotBlank() }
     }
 }

@@ -71,7 +71,14 @@ fun DownloadSheet(
     val qualities = remember(releases) {
         releases.mapNotNull { it.quality?.takeIf { q -> q.isNotBlank() } }
             .distinct()
-            .sortedByDescending { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+            .sortedByDescending { q ->
+                // "4K" carries no digits, so a plain digit scan would put it
+                // last even though it is the best file.
+                when {
+                    q.equals("4k", true) || q.equals("uhd", true) -> 2160
+                    else -> q.filter(Char::isDigit).toIntOrNull() ?: 0
+                }
+            }
     }
 
     val canConfirm = if (isSeries) chosenEpisodes.isNotEmpty() else chosenReleases.isNotEmpty()

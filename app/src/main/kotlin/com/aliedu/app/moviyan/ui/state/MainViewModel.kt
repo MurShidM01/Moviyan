@@ -381,17 +381,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun recordSearch(query: String) {
         val clean = query.trim()
         if (clean.length < 2) return
-        viewModelScope.launch { store.addRecentSearch(clean) }
+        persist { store.addRecentSearch(clean) }
     }
 
     fun clearRecentSearches() {
-        viewModelScope.launch { store.clearRecentSearches() }
+        persist { store.clearRecentSearches() }
     }
 
     fun toggleSearchProvider(kind: ProviderKind) {
         searchProviders = if (kind in searchProviders) searchProviders - kind else searchProviders + kind
         if (searchQuery.trim().length >= 2) updateQuery(searchQuery, immediate = true)
     }
+
+    /** True when [id] is already the title being shown or loaded. */
+    fun isShowing(id: MediaId): Boolean = lastDetailsId?.key == id.key
 
     fun openDetails(id: MediaId) {
         lastDetailsId = id
@@ -671,15 +674,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addToHistory(d: MediaDetails, season: Int, episode: Int, position: Long, duration: Long) {
-        viewModelScope.launch {
-            container.library.recordHistory(HistoryEntry(d, season, episode, position, duration))
-        }
+        persist { container.library.recordHistory(HistoryEntry(d, season, episode, position, duration)) }
     }
 
     suspend fun resumePosition(key: String): ResumeEntry? = container.library.resumeFor(key)
 
     fun toggleFavorite(item: CatalogItem) {
-        viewModelScope.launch { container.library.toggleFavorite(item) }
+        persist { container.library.toggleFavorite(item) }
     }
 
     fun isFavorite(key: String): Boolean = prefs.value.favorites.any { it.id.key == key }
@@ -772,17 +773,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
     }
 
-    fun setTheme(theme: String) = viewModelScope.launch { store.setTheme(theme) }
-    fun setAutoplay(enabled: Boolean) = viewModelScope.launch { store.setAutoplay(enabled) }
-    fun setSubtitleScale(scale: Float) = viewModelScope.launch { store.setSubtitleScale(scale) }
-    fun setPreferredQuality(quality: String) = viewModelScope.launch { store.setPreferredQuality(quality) }
-    fun clearHistory() = viewModelScope.launch {
+    fun setTheme(theme: String) = persist { store.setTheme(theme) }
+    fun setAutoplay(enabled: Boolean) = persist { store.setAutoplay(enabled) }
+    fun setSubtitleScale(scale: Float) = persist { store.setSubtitleScale(scale) }
+    fun setPreferredQuality(quality: String) = persist { store.setPreferredQuality(quality) }
+    fun clearHistory() = persist {
         container.library.clearHistory()
         store.clearHistory()
     }
 
     fun toggleProvider(name: String) = viewModelScope.launch {
-        store.toggleProvider(name)
+        runCatchingCancellable { store.toggleProvider(name) }
         // Home is built from the enabled sources. Invalidate the shelves and
         // let the next visit rebuild them; forcing a load here would race the
         // DataStore emission and read the previous set.
@@ -796,7 +797,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lastHomeAttempt = 0L
     }
 
-    fun saveAddons(addons: List<AddonConfig>) = viewModelScope.launch { store.setAddons(addons) }
+    fun saveAddons(addons: List<AddonConfig>) = persist { store.setAddons(addons) }
 
     fun historyItems(): List<HistoryEntry> = prefs.value.history
 
@@ -940,6 +941,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             delay(4200)
             downloadNotice = null
         }
+    }
+
+    /**
+     * Fire-and-forget write. A failed disk write (full storage, a corrupt
+     * DataStore file) must not take the whole app down over a favourite tap.
+     */
+    private fun persist(block: suspend () -> Unit): Job = viewModelScope.launch {
+        runCatchingCancellable { block() }
     }
 
     fun toCatalog(d: MediaDetails): CatalogItem = CatalogItem(
