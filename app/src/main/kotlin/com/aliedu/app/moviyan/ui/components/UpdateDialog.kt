@@ -219,7 +219,11 @@ fun UpdateDialog(
 @Composable
 private fun ChangelogCard(notes: String?, publishedAt: String?) {
     val palette = LocalMoviyanPalette.current
+    // The changelog is whatever the GitHub release says. When a release has no
+    // body there is nothing to show, so the card is skipped instead of filling
+    // in invented notes.
     val blocks = remember(notes) { Changelog.parse(notes) }
+    if (blocks.isEmpty()) return
     val date = remember(publishedAt) { Changelog.date(publishedAt) }
 
     Column {
@@ -244,50 +248,42 @@ private fun ChangelogCard(notes: String?, publishedAt: String?) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            if (blocks.isEmpty()) {
-                Text(
-                    "Bug fixes and performance improvements.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                blocks.forEachIndexed { index, block ->
-                    when (block) {
-                        is Changelog.Block.Heading -> {
-                            if (index > 0) Spacer(Modifier.height(10.dp))
-                            Text(
-                                block.text.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                        }
+            blocks.forEachIndexed { index, block ->
+                when (block) {
+                    is Changelog.Block.Heading -> {
+                        if (index > 0) Spacer(Modifier.height(10.dp))
+                        Text(
+                            block.text.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
 
-                        is Changelog.Block.Item -> Row(
-                            Modifier.padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text(
-                                "•",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.accent,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                inlineMarkdown(block.text),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        is Changelog.Block.Paragraph -> Text(
+                    is Changelog.Block.Item -> Row(
+                        Modifier.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            "•",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.accent,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
                             inlineMarkdown(block.text),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 2.dp),
                         )
                     }
+
+                    is Changelog.Block.Paragraph -> Text(
+                        inlineMarkdown(block.text),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
                 }
             }
         }

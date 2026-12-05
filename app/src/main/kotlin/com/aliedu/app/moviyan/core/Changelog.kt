@@ -31,10 +31,12 @@ object Changelog {
 
     /**
      * GitHub's generated notes end every line with "by @user in <url>". The
-     * dialog shows sentences, so the address and the dangling "in" go away.
+     * dialog shows sentences, so the address, the credit and the dangling
+     * "in" all go away.
      */
     private fun tidy(text: String): String = text
         .replace(bareUrl, "")
+        .replace(Regex("\\s+by\\s+@[\\w.-]+.*$"), "")
         .replace(Regex("\\s+(in|at|from)\\s*$"), "")
         .replace(Regex("\\s+"), " ")
         .trim()

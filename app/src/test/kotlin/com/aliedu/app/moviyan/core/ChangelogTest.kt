@@ -66,7 +66,7 @@ class ChangelogTest {
         )
 
         assertEquals("What's Changed", (blocks[0] as Changelog.Block.Heading).text)
-        assertEquals("Fix downloads by @dev", (blocks[1] as Changelog.Block.Item).text)
+        assertEquals("Fix downloads", (blocks[1] as Changelog.Block.Item).text)
     }
 
     @Test
