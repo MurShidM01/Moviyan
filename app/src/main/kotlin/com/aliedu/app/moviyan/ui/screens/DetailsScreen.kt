@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -45,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,10 +129,15 @@ fun DetailsScreen(
             val resume = vm.resumePoint?.takeIf { it.durationMs > 0 && it.positionMs > 8_000 }
             val season = d.seasons.firstOrNull { it.number == vm.selectedSeason } ?: d.seasons.firstOrNull()
             val hasReleases = !bundle?.releases.isNullOrEmpty()
+            val loadingSources = vm.releases is Loadable.Idle || vm.releases is Loadable.Loading
+            val sourcesFailed = vm.releases is Loadable.Failed
 
             val watch: () -> Unit = {
-                bundle?.let { vm.bestRelease(it) }?.let {
-                    vm.play(d, it, resume = resume != null)
+                val best = bundle?.let { vm.bestRelease(it) }
+                when {
+                    best != null -> vm.play(d, best, resume = resume != null)
+                    // With nothing to play the button becomes the retry.
+                    sourcesFailed -> vm.loadReleases(d, vm.selectedSeason, vm.selectedEpisode)
                 }
             }
 
@@ -163,7 +171,10 @@ fun DetailsScreen(
                     item {
                         ActionRow(
                             favorite = favorite,
-                            resolving = vm.resolvingRelease != null,
+                            busy = vm.resolvingRelease != null || loadingSources,
+                            enabled = hasReleases || sourcesFailed,
+                            label = if (sourcesFailed) "Try again" else "Watch now",
+                            icon = if (sourcesFailed) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
                             onWatch = watch,
                             onFavorite = { vm.toggleFavorite(vm.toCatalog(d)) },
                         )
@@ -339,7 +350,10 @@ private fun OverviewBlock(description: String, expanded: Boolean, onToggle: () -
 @Composable
 private fun ActionRow(
     favorite: Boolean,
-    resolving: Boolean,
+    busy: Boolean,
+    enabled: Boolean,
+    label: String,
+    icon: ImageVector,
     onWatch: () -> Unit,
     onFavorite: () -> Unit,
 ) {
@@ -355,13 +369,13 @@ private fun ActionRow(
                 .weight(1f)
                 .height(52.dp)
                 .clip(FabShape)
-                .background(palette.accent)
-                .clickable(enabled = !resolving, onClick = onWatch)
+                .background(if (enabled) palette.accent else palette.accent.copy(alpha = 0.35f))
+                .clickable(enabled = enabled && !busy, onClick = onWatch)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            if (resolving) {
+            if (busy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
@@ -369,14 +383,14 @@ private fun ActionRow(
                 )
             } else {
                 Icon(
-                    Icons.Rounded.PlayArrow,
+                    icon,
                     contentDescription = null,
                     tint = palette.onAccent,
                     modifier = Modifier.size(22.dp),
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "Watch now",
+                    label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = palette.onAccent,
@@ -454,6 +468,11 @@ private fun ResourcesBlock(
     // own. Picking one narrows the list to the sources that carry it.
     val languages = remember(releases) {
         releases.mapNotNull { it.language?.takeIf(String::isNotBlank) }.distinct()
+    }
+    // Switching to an episode whose sources no longer carry the chosen
+    // language must not leave the list filtered with no chip to clear it.
+    LaunchedEffect(languages) {
+        if (audioFilter != null && audioFilter !in languages) onAudioFilter(null)
     }
     val visible = if (audioFilter == null) releases else releases.filter { it.language == audioFilter }
 

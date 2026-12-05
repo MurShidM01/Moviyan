@@ -296,8 +296,11 @@ object CronetNet {
             override fun onResponseStarted(req: UrlRequest, info: UrlResponseInfo) {
                 val code = info.httpStatusCode
                 if (code !in 200..299) {
-                    req.cancel()
+                    // Settle before cancelling: cancel() fires onCanceled, which
+                    // would otherwise win the race and leave the coroutine
+                    // suspended with no result.
                     fail(HttpStatusException(code))
+                    req.cancel()
                     return
                 }
                 total = when {
@@ -317,8 +320,8 @@ object CronetNet {
                         raf.seek(startOffset)
                     }
                 } catch (t: Throwable) {
-                    req.cancel()
                     fail(t)
+                    req.cancel()
                     return
                 }
                 onProgress(written, total)
@@ -340,8 +343,8 @@ object CronetNet {
                     }
                     byteBuffer.clear()
                 } catch (t: Throwable) {
-                    req.cancel()
                     fail(t)
+                    req.cancel()
                     return
                 }
                 onProgress(written, total)

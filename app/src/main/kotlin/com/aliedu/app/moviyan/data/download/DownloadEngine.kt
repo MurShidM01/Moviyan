@@ -250,6 +250,9 @@ class DownloadEngine(
     private fun start(id: String) {
         if (jobs[id]?.isActive == true) return
         val job = scope.launch(Dispatchers.IO) {
+            // Keep our own handle: a pause followed by a quick resume can put a
+            // newer job in the map, and the old one must not evict it.
+            val self = currentCoroutineContext()[Job]
             val row = dao.get(id) ?: return@launch
             if (row.status == DownloadStatus.COMPLETED) return@launch
             DownloadService.ensureRunning(context)
@@ -262,7 +265,7 @@ class DownloadEngine(
                 dao.setStatus(id, DownloadStatus.FAILED, ErrorText.of(t))
                 live.update { it - id }
             } finally {
-                jobs.remove(id)
+                jobs.remove(id, self)
             }
         }
         jobs[id] = job

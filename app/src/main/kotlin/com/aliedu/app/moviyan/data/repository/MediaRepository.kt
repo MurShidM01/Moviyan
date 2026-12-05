@@ -207,10 +207,14 @@ class MediaRepository(private val store: Store) {
         val want = normalise(details.title)
         if (want.isBlank()) return null
         val year = details.year
-        return hits.firstOrNull {
+        // A film and a series can share a name, so a hit of the same kind wins.
+        // Sources that label everything as a film still fall back to the full
+        // list rather than losing the match.
+        val typed = hits.filter { it.type == details.type }.ifEmpty { hits }
+        return typed.firstOrNull {
             normalise(it.title) == want && (year == null || it.year == null || it.year == year)
-        } ?: hits.firstOrNull { normalise(it.title) == want }
-        ?: hits.firstOrNull {
+        } ?: typed.firstOrNull { normalise(it.title) == want }
+        ?: typed.firstOrNull {
             val candidate = normalise(it.title)
             candidate.isNotBlank() && (candidate.contains(want) || want.contains(candidate))
         }
