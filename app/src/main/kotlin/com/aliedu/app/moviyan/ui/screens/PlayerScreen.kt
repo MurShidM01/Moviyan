@@ -131,6 +131,7 @@ import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.Subtitle
 import com.aliedu.app.moviyan.data.model.formatSize
+import com.aliedu.app.moviyan.ui.components.qualityLabel
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
@@ -1009,10 +1010,10 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    val qualityTag = when {
-                        release.provider == ProviderKind.LOCAL -> "Local"
-                        !release.quality.isNullOrBlank() -> release.quality
-                        else -> "${release.resolution}p"
+                    val qualityTag = if (release.provider == ProviderKind.LOCAL) {
+                        "Local"
+                    } else {
+                        qualityLabel(release)
                     }
                     Row(
                         Modifier.fillMaxWidth(),
@@ -1523,7 +1524,7 @@ private fun TrackPanel(
                             val selected = option.provider == current.provider &&
                                 option.filename == current.filename
                             TrackRow(
-                                label = qualityText(option),
+                                label = qualityLabel(option),
                                 selected = selected,
                                 hint = buildString {
                                     append(option.provider.short)
@@ -1652,20 +1653,6 @@ private fun TrackRow(
                 modifier = Modifier.size(17.dp),
             )
         }
-    }
-}
-
-private fun qualityText(release: Release): String {
-    val quality = release.quality?.trim()?.takeIf { it.isNotEmpty() }
-    if (quality != null) return quality
-    return when (release.resolution) {
-        2160 -> "4K"
-        1440 -> "1440p"
-        1080 -> "1080p"
-        720 -> "720p"
-        480 -> "480p"
-        360 -> "360p"
-        else -> "${release.resolution}p"
     }
 }
 

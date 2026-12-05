@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.core.Text as TextKit
 import com.aliedu.app.moviyan.data.model.AudioTrack
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.MediaDetails
@@ -79,6 +80,7 @@ import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.SectionHead
 import com.aliedu.app.moviyan.ui.components.SelectChip
 import com.aliedu.app.moviyan.ui.components.SkeletonBox
+import com.aliedu.app.moviyan.ui.components.qualityLabel
 import com.aliedu.app.moviyan.ui.state.Loadable
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.theme.FabShape
@@ -118,6 +120,7 @@ fun DetailsScreen(
             var expanded by remember(d.id.key) { mutableStateOf(false) }
             var downloadSheet by remember(d.id.key) { mutableStateOf(false) }
             var resourcesOpen by remember(d.id.key) { mutableStateOf(false) }
+            var audioFilter by remember(d.id.key) { mutableStateOf<String?>(null) }
 
             val bundle = (vm.releases as? Loadable.Ready<ReleaseBundle>)?.value
             val resume = vm.resumePoint?.takeIf { it.durationMs > 0 && it.positionMs > 8_000 }
@@ -185,6 +188,8 @@ fun DetailsScreen(
                             expanded = resourcesOpen,
                             onToggle = { resourcesOpen = !resourcesOpen },
                             onSwitchAudio = onSwitchAudio,
+                            audioFilter = audioFilter,
+                            onAudioFilter = { audioFilter = it },
                         )
                     }
 
@@ -438,19 +443,29 @@ private fun ResourcesBlock(
     expanded: Boolean,
     onToggle: () -> Unit,
     onSwitchAudio: (MediaId) -> Unit,
+    audioFilter: String?,
+    onAudioFilter: (String?) -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
     val state = vm.releases
-    val count = (state as? Loadable.Ready)?.value?.releases?.size
+    val releases = (state as? Loadable.Ready)?.value?.releases.orEmpty()
+    // Every source names the language it ships, so the panel can offer the
+    // same "Select audio" step even when the provider has no dub list of its
+    // own. Picking one narrows the list to the sources that carry it.
+    val languages = remember(releases) {
+        releases.mapNotNull { it.language?.takeIf(String::isNotBlank) }.distinct()
+    }
+    val visible = if (audioFilter == null) releases else releases.filter { it.language == audioFilter }
 
     val summary = when (state) {
         Loadable.Idle -> "Checking for sources"
         Loadable.Loading -> "Finding sources"
         is Loadable.Failed -> "Tap to try again"
-        is Loadable.Ready -> when (val n = count ?: 0) {
-            0 -> "No sources yet"
-            1 -> "1 source available"
-            else -> "$n sources available"
+        is Loadable.Ready -> when {
+            releases.isEmpty() -> "No sources yet"
+            audioFilter != null -> "${visible.size} of ${releases.size} sources"
+            releases.size == 1 -> "1 source available"
+            else -> "${releases.size} sources available"
         }
     }
 
@@ -508,8 +523,8 @@ private fun ResourcesBlock(
             ) {
                 // Dubbed subjects are separate entries on MovieBox, so the
                 // picker simply re-opens the same title with the chosen audio.
-                if (d.dubs.size > 1) {
-                    AudioPicker(
+                when {
+                    d.dubs.size > 1 -> AudioPicker(
                         dubs = d.dubs,
                         currentId = d.id.value,
                         onSelect = { dub ->
@@ -518,10 +533,16 @@ private fun ResourcesBlock(
                             }
                         },
                     )
-                } else {
+
+                    languages.size > 1 -> AudioFilter(
+                        languages = languages,
+                        selected = audioFilter,
+                        onSelect = onAudioFilter,
+                    )
+
                     // Sources that cannot switch audio still list the languages
                     // they ship, so the panel looks the same everywhere.
-                    d.audios?.takeIf { it.isNotBlank() }?.let { AudioSummary(it) }
+                    else -> d.audios?.takeIf { it.isNotBlank() }?.let { AudioSummary(it) }
                 }
                 when (state) {
                     Loadable.Idle, Loadable.Loading -> Row(
@@ -553,15 +574,22 @@ private fun ResourcesBlock(
                         vm.downloadNotice?.let { notice ->
                             DownloadNotice(notice) { vm.dismissDownloadNotice() }
                         }
-                        if (state.value.releases.isEmpty()) {
+                        if (releases.isEmpty()) {
                             Text(
                                 "No playable sources for this title yet.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 6.dp),
                             )
+                        } else if (visible.isEmpty()) {
+                            Text(
+                                "No source carries ${audioFilter.orEmpty()} audio.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
                         }
-                        state.value.releases.take(24).forEach { release ->
+                        visible.take(24).forEach { release ->
                             SourceRow(
                                 release = release,
                                 resolving = vm.resolvingRelease?.let {
@@ -638,6 +666,57 @@ private fun AudioPicker(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun AudioFilter(
+    languages: List<String>,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        Eyebrow("Select audio", color = palette.accent)
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AudioChip("All", selected == null) { onSelect(null) }
+            languages.forEach { language ->
+                AudioChip(language, selected == language) { onSelect(language) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioChip(
+    text: String,
+    selected: Boolean,
+    onClick: (() -> Unit)? = null,
+) {
+    val palette = LocalMoviyanPalette.current
+    Box(
+        Modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) palette.accent
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            )
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) palette.onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AudioSummary(audios: String) {
     val palette = LocalMoviyanPalette.current
     val names = audios.split(',', '/', '+', '&')
@@ -653,23 +732,7 @@ private fun AudioSummary(audios: String) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            names.forEach { name ->
-                Box(
-                    Modifier
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        name,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-            }
+            names.forEach { name -> AudioChip(name, selected = false) }
         }
     }
 }
@@ -850,7 +913,7 @@ private fun SourceRow(
         ) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(width = 46.dp, height = 44.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(palette.accent.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
@@ -862,19 +925,13 @@ private fun SourceRow(
                         color = palette.accent,
                     )
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            release.quality?.replace("p", "") ?: "HD",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.accent,
-                        )
-                        Text(
-                            "P",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent.copy(alpha = 0.6f),
-                        )
-                    }
+                    Text(
+                        qualityLabel(release),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                        maxLines = 1,
+                    )
                 }
             }
             Spacer(Modifier.width(11.dp))
@@ -882,7 +939,7 @@ private fun SourceRow(
                 // Long file names glide past instead of being cut with an
                 // ellipsis, so the whole quality and codec stay readable.
                 Text(
-                    release.filename,
+                    TextKit.prettyName(release.filename),
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     softWrap = false,

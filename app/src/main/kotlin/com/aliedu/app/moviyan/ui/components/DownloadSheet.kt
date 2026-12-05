@@ -180,7 +180,7 @@ fun DownloadSheet(
                         ) {
                             qualities.forEach { quality ->
                                 SelectChip(
-                                    text = quality,
+                                    text = qualityLabel(quality),
                                     selected = quality in chosenQualities,
                                     onClick = {
                                         chosenQualities = if (quality in chosenQualities) {
@@ -326,7 +326,7 @@ private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    release.quality ?: "${release.resolution}p",
+                    qualityLabel(release),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

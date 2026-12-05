@@ -104,7 +104,11 @@ data class Release(
             if (q == "4k" || q == "uhd") return 2160
             return q.trimEnd('p').toIntOrNull() ?: 1080
         }
-    val sourceLabel: String get() = mirrors.firstOrNull()?.label ?: provider.short
+    /** Mirror name with the site's "Download" verb stripped off. */
+    val sourceLabel: String
+        get() = (mirrors.firstOrNull()?.label ?: provider.short)
+            .replace(Regex("^download\\s+", RegexOption.IGNORE_CASE), "")
+            .trim()
     val directUrl: String? get() = mirrors.firstOrNull()?.url
 }
 

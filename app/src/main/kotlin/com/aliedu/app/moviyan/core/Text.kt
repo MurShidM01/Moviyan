@@ -112,4 +112,30 @@ object Text {
         raw.replace(Regex("\\s*[\\[(].*?[\\])]\\s*"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+    /**
+     * Scene filenames are dotted, suffixed with the site that hosts them and
+     * padded with codec noise. The source list shows this readable version so
+     * a row starts with the film instead of `-DL.DUAL.DDP5.1...`.
+     */
+    fun prettyName(raw: String): String {
+        val base = raw
+            .replace(Regex("\\.(mkv|mp4|avi|webm|m4v|mov|ts)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[-_.\\s]*(?:4k)?hdhub(?:\\.[a-z]+)*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[._]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '-', '.', '_')
+        val cleaned = base
+            .replace(Regex("\\b(2160p|1080p|720p|480p|360p|4k|uhd)\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\b(hevc|h[\\s.]?265|x265|h[\\s.]?264|x264|avc|av1)\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(
+                Regex("\\b(web[\\s-]?dl|webrip|bluray|blu[\\s-]?ray|hdrip|dvdrip|remux|proper|repack|nf|amzn|dsnp|dl)\\b", RegexOption.IGNORE_CASE),
+                " ",
+            )
+            .replace(Regex("\\b(ddp|dd|aac|ac3|dts)[\\s.]?\\d(?:[\\s.]\\d)?\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+-\\s*"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '-', '.', '_', ',')
+        return cleaned.ifBlank { base.ifBlank { raw } }
+    }
 }

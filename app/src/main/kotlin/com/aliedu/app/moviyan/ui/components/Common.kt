@@ -70,6 +70,7 @@ import coil3.compose.AsyncImage
 import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.MediaType
+import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.border
 import com.aliedu.app.moviyan.ui.theme.hairline
@@ -902,8 +903,7 @@ fun FamilyMask() {
 
 /** The one message a blocked tap gets: no code, no provider name, no drama. */
 @Composable
-fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {
-    AlertDialog(
+fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {    AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Family mode is on") },
@@ -922,3 +922,21 @@ fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {
         },
     )
 }
+
+/**
+ * One label for a release's quality, so the details list, the player's source
+ * sheet and the download sheet all say the same thing: 4K, 1080p, HD.
+ */
+fun qualityLabel(quality: String?): String {
+    val clean = quality?.trim().orEmpty()
+    if (clean.isEmpty()) return "HD"
+    return when {
+        clean.equals("2160p", true) || clean.equals("4k", true) ||
+            clean.equals("uhd", true) -> "4K"
+        clean.equals("1080p", true) || clean.equals("720p", true) ||
+            clean.equals("480p", true) || clean.equals("360p", true) -> clean.lowercase()
+        else -> clean
+    }
+}
+
+fun qualityLabel(release: Release): String = qualityLabel(release.quality)
