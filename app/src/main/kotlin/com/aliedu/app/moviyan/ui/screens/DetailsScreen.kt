@@ -540,6 +540,10 @@ private fun ResourcesBlock(
                         onSelect = onAudioFilter,
                     )
 
+                    // A single language still gets a label, so the panel never
+                    // looks like it failed to read the audio.
+                    languages.size == 1 -> AudioSummary(languages.first())
+
                     // Sources that cannot switch audio still list the languages
                     // they ship, so the panel looks the same everywhere.
                     else -> d.audios?.takeIf { it.isNotBlank() }?.let { AudioSummary(it) }
