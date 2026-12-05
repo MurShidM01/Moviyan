@@ -702,6 +702,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             version = release.version,
                             url = release.url,
                             apk = Updates.apkFor(release, Build.SUPPORTED_ABIS.toList()),
+                            notes = release.body,
+                            publishedAt = release.publishedAt,
                         )
                     } else {
                         UpdateState.Current(release.version)

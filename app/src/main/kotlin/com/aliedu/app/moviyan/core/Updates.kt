@@ -27,6 +27,8 @@ object Updates {
         val url: String,
         val title: String?,
         val publishedAt: String?,
+        /** Release notes in Markdown, shown as the update changelog. */
+        val body: String? = null,
         val assets: List<Asset> = emptyList(),
     )
 
@@ -64,6 +66,7 @@ object Updates {
                                         ?: BuildConfig.GITHUB_RELEASES,
                                     title = json["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
                                     publishedAt = json["published_at"]?.jsonPrimitive?.content,
+                                    body = json["body"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
                                     assets = parseAssets(json["assets"]),
                                 )
                             )

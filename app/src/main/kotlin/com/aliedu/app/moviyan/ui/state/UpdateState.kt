@@ -16,6 +16,9 @@ sealed interface UpdateState {
         val version: String,
         val url: String,
         val apk: Updates.Asset? = null,
+        /** Release notes for this version, in Markdown. */
+        val notes: String? = null,
+        val publishedAt: String? = null,
     ) : UpdateState
 
     /** Repository is reachable but nothing has been published yet. */
