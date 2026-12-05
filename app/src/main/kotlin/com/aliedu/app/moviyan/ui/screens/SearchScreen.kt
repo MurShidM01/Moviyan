@@ -158,6 +158,7 @@ fun SearchScreen(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
 
         when (state) {
             Loadable.Idle -> IdleSuggestions(
+                modifier = Modifier.weight(1f),
                 recents = vm.recentSearches,
                 onPick = { query ->
                     vm.updateQuery(query)
@@ -220,11 +221,12 @@ fun SearchScreen(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
 
 @Composable
 private fun IdleSuggestions(
+    modifier: Modifier = Modifier,
     recents: List<String>,
     onPick: (String) -> Unit,
     onClearRecents: () -> Unit,
 ) {
-    Column(Modifier.padding(horizontal = 20.dp, vertical = 22.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp)) {
         if (recents.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -260,7 +262,9 @@ private fun IdleSuggestions(
             columns = GridCells.Fixed(2),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.height(340.dp),
+            // Weighted, not a fixed height: on short screens the old 340.dp
+            // grid ran past the bottom and the last rows were unreachable.
+            modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             items(suggestions) { label ->
                 Row(

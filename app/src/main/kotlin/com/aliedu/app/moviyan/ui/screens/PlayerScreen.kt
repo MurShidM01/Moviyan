@@ -499,6 +499,10 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         var mode = 0 // 0 none · 1 scrub · 2 volume/brightness · 3 hold-speed
                         var dx = 0f
                         var dy = 0f
+                        // Position when the scrub began. Measuring from the live
+                        // position instead made the target creep forward while
+                        // the finger was still moving.
+                        var scrubBase = 0L
                         val startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                         val startBrightness = run {
                             val current = activity?.window?.attributes?.screenBrightness ?: -1f
@@ -524,14 +528,19 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                             if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
                                 boostJob.cancel()
                                 mode = if (abs(dx) > abs(dy)) 1 else 2
+                                if (mode == 1) scrubBase = player.currentPosition
                             }
 
                             when (mode) {
                                 1 -> {
                                     val delta = (dx / screenW * 150_000f).toLong()
                                     seekDelta = delta
-                                    seekPreview = (player.currentPosition + delta)
-                                        .coerceIn(0, duration.coerceAtLeast(0))
+                                    // Before the duration is known the upper
+                                    // bound is 0, which would pin every scrub
+                                    // to the start of the film.
+                                    val raw = scrubBase + delta
+                                    seekPreview = if (duration > 0) raw.coerceIn(0, duration)
+                                    else raw.coerceAtLeast(0)
                                     controlsVisible = true
                                 }
                                 2 -> {
@@ -584,8 +593,11 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                                     // this seek replaces it, so cancel the timer.
                                     tapToken++
                                     val forward = start.x > screenW / 2f
-                                    val target = (player.currentPosition + if (forward) 10_000 else -10_000)
-                                        .coerceIn(0, duration.coerceAtLeast(0))
+                                    val raw = player.currentPosition + if (forward) 10_000 else -10_000
+                                    // A zero duration means "not known yet"; clamping
+                                    // to it would seek back to 0 instead of +10s.
+                                    val target = if (duration > 0) raw.coerceIn(0, duration)
+                                    else raw.coerceAtLeast(0)
                                     player.seekTo(target)
                                     position = target
                                     burst = Burst(forward, System.nanoTime())
@@ -932,7 +944,10 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         )
                     }
                     PlayerCircle(
-                        { player.seekTo((player.currentPosition + 10_000).coerceAtMost(duration)) },
+                        {
+                            val raw = player.currentPosition + 10_000
+                            player.seekTo(if (duration > 0) raw.coerceAtMost(duration) else raw)
+                        },
                         size = 46,
                         fill = 0.14f,
                     ) {
@@ -1435,6 +1450,9 @@ private fun TrackPanel(
     val palette = LocalMoviyanPalette.current
     var tracks by remember { mutableStateOf(player.currentTracks) }
     DisposableEffect(player) {
+        // A quality switch hands over a fresh player; without this the sheet
+        // would keep listing the tracks of the one that was just released.
+        tracks = player.currentTracks
         val listener = object : Player.Listener {
             override fun onTracksChanged(t: Tracks) {
                 tracks = t
@@ -1567,17 +1585,19 @@ private fun TrackPanel(
                 }
 
                 Sheet.SUBTITLE -> {
-                    TrackRow(
-                        "Off",
-                        player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
-                    ) {
+                    val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    // "Off" is the state when nothing is selected, whether the
+                    // viewer turned text off or the file simply has none chosen.
+                    val anySelected = groups.any { group ->
+                        (0 until group.length).any { group.isTrackSelected(it) }
+                    }
+                    TrackRow("Off", !anySelected) {
                         player.trackSelectionParameters = player.trackSelectionParameters
                             .buildUpon()
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                             .build()
                         onClose()
                     }
-                    val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
                     groups.forEach { group ->
                         (0 until group.length).forEach { index ->
                             val format = group.getTrackFormat(index)

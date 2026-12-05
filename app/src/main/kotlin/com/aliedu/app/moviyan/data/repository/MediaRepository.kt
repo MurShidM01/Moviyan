@@ -26,6 +26,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+/** Anything that is not a letter or a digit, compiled once instead of per title. */
+private val NON_ALNUM = Regex("[^a-z0-9]")
+
 class MediaRepository(private val store: Store) {
     private val all: List<Provider> = listOf(
         MovieBoxProvider(),
@@ -77,14 +80,21 @@ class MediaRepository(private val store: Store) {
      */
     private fun dedupe(items: List<CatalogItem>): List<CatalogItem> {
         val kept = mutableListOf<CatalogItem>()
+        // Normalised titles of [kept], in the same order. Recomputing them for
+        // every comparison meant an O(n²) pile of regex work on big result sets.
+        val keys = mutableListOf<String>()
         items.forEach { item ->
             val title = normalise(item.title)
-            val duplicate = title.isNotBlank() && kept.any { existing ->
+            val duplicate = title.isNotBlank() && kept.indices.any { i ->
+                val existing = kept[i]
                 existing.type == item.type &&
-                    normalise(existing.title) == title &&
+                    keys[i] == title &&
                     (existing.year == null || item.year == null || existing.year == item.year)
             }
-            if (!duplicate) kept += item
+            if (!duplicate) {
+                kept += item
+                keys += title
+            }
         }
         return kept.sortedByDescending { it.year?.toIntOrNull() ?: 0 }
     }
@@ -221,7 +231,7 @@ class MediaRepository(private val store: Store) {
     }
 
     private fun normalise(value: String): String =
-        value.lowercase().replace(Regex("[^a-z0-9]"), "")
+        value.lowercase().replace(NON_ALNUM, "")
 
     suspend fun resolve(release: Release, details: MediaDetails): PlaybackSource? {
         val provider = provider(release.provider)
