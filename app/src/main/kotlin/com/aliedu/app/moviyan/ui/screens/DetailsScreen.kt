@@ -136,8 +136,16 @@ fun DetailsScreen(
                     contentPadding = PaddingValues(bottom = 136.dp),
                 ) {
                     item {
+                        // Every source gets a moving picture here: the trailer
+                        // when it has one, otherwise the title itself resolved
+                        // in the background.
+                        val trailer = d.trailerUrl?.takeIf { it.isNotBlank() }
+                        val preview = vm.previewSource
                         MiniPlayer(
-                            url = d.trailerUrl,
+                            url = trailer ?: preview?.url,
+                            headers = if (trailer == null) preview?.headers.orEmpty() else emptyList(),
+                            badge = if (trailer == null) "PREVIEW" else "TRAILER",
+                            startAt = if (trailer == null) resume?.positionMs ?: 0L else 0L,
                             poster = d.poster,
                             title = d.title,
                             favorite = favorite,
@@ -510,6 +518,10 @@ private fun ResourcesBlock(
                             }
                         },
                     )
+                } else {
+                    // Sources that cannot switch audio still list the languages
+                    // they ship, so the panel looks the same everywhere.
+                    d.audios?.takeIf { it.isNotBlank() }?.let { AudioSummary(it) }
                 }
                 when (state) {
                     Loadable.Idle, Loadable.Loading -> Row(
@@ -619,6 +631,44 @@ private fun AudioPicker(
                     }
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioSummary(audios: String) {
+    val palette = LocalMoviyanPalette.current
+    val names = audios.split(',', '/', '+', '&')
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+    if (names.isEmpty()) return
+
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        Eyebrow("Audio", color = palette.accent)
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            names.forEach { name ->
+                Box(
+                    Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

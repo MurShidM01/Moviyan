@@ -101,6 +101,44 @@ class CinemetaProvider : Provider {
     /** Cinemeta has no sources; the repository bridges to real providers. */
     override suspend fun releases(id: String, season: Int, episode: Int): List<Release> = emptyList()
 
+    /**
+     * Cinemeta's catalogue can be filtered by genre, which is the closest thing
+     * to a recommendation feed that covers every source in the app: a 4KHDHub
+     * or Dramachi page can offer mainstream titles in the same genres, and
+     * those open normally because a Cinemeta page bridges to every source.
+     */
+    override suspend fun genreRecommendations(
+        genres: List<String>,
+        type: MediaType,
+    ): List<CatalogItem> = coroutineScope {
+        val path = if (type == MediaType.SERIES) "series" else "movie"
+        val lists = genres.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(2)
+            .map { genre ->
+                async {
+                    runCatchingCancellable {
+                        val encoded = URLEncoder.encode(genre, "UTF-8").replace("+", "%20")
+                        parseMetas(
+                            Net.json.parseToJsonElement(
+                                Net.getText("$catalogs/top/catalog/$path/top/genre=$encoded.json")
+                            )
+                        )
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll()
+
+        // Interleave the genres so the row mixes them instead of showing a
+        // block of one genre followed by a block of the other.
+        val mixed = mutableListOf<CatalogItem>()
+        val longest = lists.maxOfOrNull { it.size } ?: 0
+        for (index in 0 until longest) {
+            lists.forEach { list -> list.getOrNull(index)?.let { mixed += it } }
+        }
+        mixed
+    }
+
     private fun parseSeasons(meta: JsonObject): List<Season> {
         val parsed = meta.array("videos").mapNotNull { video ->
             val season = video.str("season")?.toIntOrNull() ?: return@mapNotNull null

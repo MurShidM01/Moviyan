@@ -4,6 +4,7 @@ import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.Header
 import com.aliedu.app.moviyan.data.model.HomeRow
 import com.aliedu.app.moviyan.data.model.MediaDetails
+import com.aliedu.app.moviyan.data.model.MediaType
 import com.aliedu.app.moviyan.data.model.PlaybackSource
 import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.data.model.Release
@@ -47,6 +48,16 @@ interface Provider {
      * recommendation feed simply return nothing.
      */
     suspend fun recommendations(id: String, page: Int = 1): List<CatalogItem> = emptyList()
+
+    /**
+     * Titles that share [genres], for detail pages whose own source has no
+     * recommendation feed. Only the metadata catalogue implements it; every
+     * other source keeps the default and lets [MediaRepository] bridge.
+     */
+    suspend fun genreRecommendations(
+        genres: List<String>,
+        type: MediaType,
+    ): List<CatalogItem> = emptyList()
 
     suspend fun subtitles(details: MediaDetails, release: Release): List<Subtitle> = emptyList()
 

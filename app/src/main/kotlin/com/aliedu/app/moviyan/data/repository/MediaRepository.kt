@@ -115,13 +115,27 @@ class MediaRepository(private val store: Store) {
     /**
      * "For You" titles for an opened detail page. The current title is removed
      * so the recommendation row never offers the film the viewer is on.
+     *
+     * Sources that only know their own catalogue get the genre rows from the
+     * metadata catalogue instead, so every provider in the app has a row
+     * rather than only the one that ships a recommendation endpoint.
      */
     suspend fun recommendations(details: MediaDetails, page: Int = 1): List<CatalogItem> {
         val provider = provider(details.id.provider)
-        return runCatchingCancellable { provider.recommendations(details.id.value, page) }
+        val native = runCatchingCancellable { provider.recommendations(details.id.value, page) }
             .getOrDefault(emptyList())
+        val items = if (native.isNotEmpty()) native else genreRecommendations(details)
+        return items
             .filter { it.id.key != details.id.key }
             .distinctBy { it.id.key }
+            .take(RECOMMENDATION_LIMIT)
+    }
+
+    private suspend fun genreRecommendations(details: MediaDetails): List<CatalogItem> {
+        if (details.genres.isEmpty()) return emptyList()
+        val meta = all.firstOrNull { it.kind == ProviderKind.CINEMETA } ?: return emptyList()
+        return runCatchingCancellable { meta.genreRecommendations(details.genres, details.type) }
+            .getOrDefault(emptyList())
     }
 
     suspend fun releases(
@@ -224,6 +238,11 @@ class MediaRepository(private val store: Store) {
 
     suspend fun resolveAny(release: Release, details: MediaDetails): PlaybackSource? =
         resolve(release, details)
+
+    private companion object {
+        /** The "For You" grid is four rows of three; more would bury the page. */
+        const val RECOMMENDATION_LIMIT = 18
+    }
 }
 
 private fun Throwable.friendly(): String {

@@ -41,18 +41,32 @@ class CircleFtpProvider : Provider {
     override suspend fun search(query: String, page: Int): List<CatalogItem> {
         val url = "$base/posts?searchTerm=${URLEncoder.encode(query, "UTF-8")}&order=desc"
         val payload = Net.json.parseToJsonElement(Net.getText(url, timeoutMs = BDIX_TIMEOUT_MS))
-        return payload.array("posts").mapNotNull { post ->
-            val id = post.str("id") ?: post.int("id")?.toString() ?: return@mapNotNull null
-            val image = post.str("image") ?: post.str("imageSm")
-            CatalogItem(
-                id = MediaId(kind, id),
-                title = post.str("title") ?: post.str("name") ?: "Unknown",
-                type = if (post.str("type") == "series") MediaType.SERIES else MediaType.MOVIE,
-                year = post.str("year") ?: (post as? kotlinx.serialization.json.JsonObject)?.get("year")
-                    ?.let { runCatching { (it as JsonPrimitive).content }.getOrNull() },
-                poster = image?.let { uploads + it.trimStart('/') },
-            )
-        }
+        return payload.array("posts").mapNotNull(::postItem)
+    }
+
+    /**
+     * CircleFTP has no recommendation endpoint, so "For You" offers the newest
+     * uploads on the server. On an intranet source that is the only discovery
+     * row there is.
+     */
+    override suspend fun recommendations(id: String, page: Int): List<CatalogItem> {
+        val payload = Net.json.parseToJsonElement(
+            Net.getText("$base/posts?order=desc", timeoutMs = BDIX_TIMEOUT_MS)
+        )
+        return payload.array("posts").mapNotNull(::postItem)
+    }
+
+    private fun postItem(post: JsonElement): CatalogItem? {
+        val id = post.str("id") ?: post.int("id")?.toString() ?: return null
+        val image = post.str("image") ?: post.str("imageSm")
+        return CatalogItem(
+            id = MediaId(kind, id),
+            title = post.str("title") ?: post.str("name") ?: "Unknown",
+            type = if (post.str("type") == "series") MediaType.SERIES else MediaType.MOVIE,
+            year = post.str("year") ?: (post as? kotlinx.serialization.json.JsonObject)?.get("year")
+                ?.let { runCatching { (it as JsonPrimitive).content }.getOrNull() },
+            poster = image?.let { uploads + it.trimStart('/') },
+        )
     }
 
     private suspend fun post(id: String): JsonElement =
@@ -184,6 +198,40 @@ class DhakaFlixProvider : Provider {
             type = MediaType.MOVIE,
             year = clean.second,
         )
+    }
+
+    /**
+     * DhakaFlix is a plain directory tree, so "For You" lists the other title
+     * folders sitting beside this one — usually the same language and year.
+     */
+    override suspend fun recommendations(id: String, page: Int): List<CatalogItem> {
+        val (base, path) = splitId(id)
+        val parent = path.trimEnd('/').substringBeforeLast('/', "")
+        if (parent.isEmpty()) return emptyList()
+        val apiHref = servers.firstOrNull { it.first == base }?.second ?: "/"
+        val body = buildJsonObject {
+            put("action", "get")
+            putJsonObject("items") {
+                put("href", "$parent/")
+                put("what", 1)
+            }
+        }.toString()
+        val resp = Net.postJson(base + apiHref, body, timeoutMs = BDIX_TIMEOUT_MS)
+        if (!resp.isSuccessful) return emptyList()
+        val payload = Net.json.parseToJsonElement(resp.body)
+        return payload.array("items").mapNotNull { item ->
+            val href = item.str("href") ?: return@mapNotNull null
+            if (!href.endsWith("/")) return@mapNotNull null
+            val name = decode(href.trimEnd('/').split('/').lastOrNull().orEmpty())
+            val clean = cleanTitle(name)
+            val folder = if (href.startsWith("/")) href else "/$href"
+            CatalogItem(
+                id = MediaId(kind, "$base:$folder"),
+                title = clean.first,
+                type = MediaType.MOVIE,
+                year = clean.second,
+            )
+        }.filter { it.id.value != id }
     }
 
     override suspend fun releases(id: String, season: Int, episode: Int): List<Release> {

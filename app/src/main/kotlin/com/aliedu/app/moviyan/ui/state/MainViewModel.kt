@@ -149,6 +149,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Where the selected episode stopped last time, so details can offer Resume. */
     var resumePoint by mutableStateOf<ResumeEntry?>(null)
         private set
+    /**
+     * A resolved stream for the inline player at the top of the details page.
+     * Only used when the source ships no trailer, so the preview still plays
+     * something on every provider instead of falling back to a poster.
+     */
+    var previewSource by mutableStateOf<PlaybackSource?>(null)
+        private set
     /** Set when the viewer tapped Resume, so the player seeks without asking. */
     var startFromResume by mutableStateOf(false)
         private set
@@ -169,6 +176,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var detailsJob: Job? = null
     private var recommendationsJob: Job? = null
     private var releasesJob: Job? = null
+    private var previewJob: Job? = null
     private var playJob: Job? = null
     private var resumeJob: Job? = null
     private var downloadBatchJob: Job? = null
@@ -396,9 +404,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         detailsJob?.cancel()
         recommendationsJob?.cancel()
+        previewJob?.cancel()
         details = Loadable.Loading
         recommendations = Loadable.Idle
         releases = Loadable.Idle
+        previewSource = null
         resumePoint = null
         detailsJob = viewModelScope.launch {
             runCatchingCancellable { repo.details(id) }
@@ -467,7 +477,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     bundle.failures.firstOrNull()?.let { ErrorText.of(it.message) } ?: ErrorText.NO_SOURCES
                 )
             } else Loadable.Ready(bundle)
+            loadPreview(d, bundle)
         }
+    }
+
+    /**
+     * Resolves a stream for the inline player at the top of the details page.
+     * Sources that ship a trailer need nothing here; the rest pay for one
+     * resolve so the preview plays the title itself, the way the reference app
+     * does. A failure stays silent and leaves the poster in place.
+     */
+    private fun loadPreview(d: MediaDetails, bundle: ReleaseBundle) {
+        previewJob?.cancel()
+        previewSource = null
+        if (!d.trailerUrl.isNullOrBlank()) return
+        val release = previewRelease(bundle) ?: return
+        previewJob = viewModelScope.launch {
+            val source = runCatchingCancellable { repo.resolve(release, d) }.getOrNull()
+            currentCoroutineContext().ensureActive()
+            // A newer page may have opened while this one was resolving.
+            if ((details as? Loadable.Ready)?.value?.id?.key != d.id.key) return@launch
+            previewSource = source
+        }
+    }
+
+    /**
+     * The inline preview is muted and a few centimetres tall, so it takes the
+     * lightest file that still looks sharp instead of the 4K remux the full
+     * player would use. That keeps opening a page from pulling gigabytes.
+     */
+    private fun previewRelease(bundle: ReleaseBundle): Release? {
+        val usable = bundle.releases.filter { it.resolution >= 480 }
+        return (usable.ifEmpty { bundle.releases }).minByOrNull { it.resolution }
     }
 
     private fun resumeKey(id: MediaId, season: Int, episode: Int): String =

@@ -68,20 +68,25 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.Net
+import com.aliedu.app.moviyan.data.model.Header
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.onAccent
 import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
- * Inline 16:9 preview that sits at the top of the details page, the way the
- * reference app opens a title. It plays the provider's trailer muted (a tap on
- * the speaker brings the sound in), keeps its position when scrolled out of
- * view, and falls back to the poster when a source has no trailer.
+ * Inline 16:9 player that sits at the top of the details page, the way the
+ * reference app opens a title. It plays the provider's trailer, or the title
+ * itself when the source ships none, muted by default (a tap on the speaker
+ * brings the sound in). It keeps its position when scrolled out of view and
+ * falls back to the poster when nothing can be played.
  */
 @Composable
 fun MiniPlayer(
     url: String?,
+    headers: List<Header> = emptyList(),
+    badge: String = "TRAILER",
+    startAt: Long = 0L,
     poster: String?,
     title: String,
     favorite: Boolean,
@@ -111,7 +116,7 @@ fun MiniPlayer(
 
     var muted by rememberSaveable(url) { mutableStateOf(true) }
     var playing by rememberSaveable(url) { mutableStateOf(true) }
-    var savedPosition by rememberSaveable(url) { mutableStateOf(0L) }
+    var savedPosition by rememberSaveable(url) { mutableStateOf(startAt) }
     var buffering by remember(url) { mutableStateOf(true) }
     var ended by remember(url) { mutableStateOf(false) }
     var position by remember(url) { mutableStateOf(0L) }
@@ -119,8 +124,8 @@ fun MiniPlayer(
 
     // Reading the saved position here is deliberate: it is the resume point for
     // the freshly built player and must not rebuild it when it changes later.
-    val player = remember(url) {
-        runCatching { buildTrailerPlayer(context, url, savedPosition) }.getOrNull()
+    val player = remember(url, headers) {
+        runCatching { buildTrailerPlayer(context, url, savedPosition, headers) }.getOrNull()
     }
 
     if (failed || player == null) {
@@ -312,7 +317,7 @@ fun MiniPlayer(
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    "TRAILER",
+                    badge,
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                 )
@@ -439,16 +444,28 @@ private fun PosterHero(
 
 /* ------------------------------------------------------------------ */
 
-private fun buildTrailerPlayer(context: Context, url: String, startAt: Long): ExoPlayer {
+private fun buildTrailerPlayer(
+    context: Context,
+    url: String,
+    startAt: Long,
+    headers: List<Header>,
+): ExoPlayer {
+    // Some sources only serve their files when the request carries a Referer
+    // or a particular user agent, so the preview sends the same headers the
+    // full player would.
+    val request = headers.associate { it.name to it.value }
     val okhttp = OkHttpDataSource.Factory(Net.client)
         .setUserAgent(Net.MEDIA_UA)
+    if (request.isNotEmpty()) okhttp.setDefaultRequestProperties(request)
     // Same CDN behaviour as the full player: Cronet first, OkHttp as fallback.
     val httpFactory = CronetNet.cronetEngine?.let { engine ->
-        CronetDataSource.Factory(engine, CronetNet.playbackExecutor)
+        val cronet = CronetDataSource.Factory(engine, CronetNet.playbackExecutor)
             .setUserAgent(Net.MEDIA_UA)
             .setConnectionTimeoutMs(15_000)
             .setReadTimeoutMs(25_000)
             .setFallbackFactory(okhttp)
+        if (request.isNotEmpty()) cronet.setDefaultRequestProperties(request)
+        cronet
     } ?: okhttp
     val dataSource = DefaultDataSource.Factory(context, httpFactory)
     return ExoPlayer.Builder(context)
