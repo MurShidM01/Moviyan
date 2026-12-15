@@ -98,6 +98,10 @@ interface DownloadDao {
     @Query("UPDATE downloads SET totalBytes = :total, updatedAt = :now WHERE id = :id")
     suspend fun setTotal(id: String, total: Long, now: Long = System.currentTimeMillis())
 
+    /** Replaces a signed URL (and its headers) after the old one expired. */
+    @Query("UPDATE downloads SET url = :url, headersJson = :headersJson, updatedAt = :now WHERE id = :id")
+    suspend fun setSource(id: String, url: String, headersJson: String, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE downloads SET downloadedBytes = :bytes, updatedAt = :now WHERE id = :id")
     suspend fun setProgress(id: String, bytes: Long, now: Long = System.currentTimeMillis())
 

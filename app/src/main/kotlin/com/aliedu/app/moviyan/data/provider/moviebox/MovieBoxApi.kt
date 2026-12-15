@@ -231,9 +231,11 @@ class MovieBoxApi {
     suspend fun releases(id: String, season: Int, episode: Int): List<Release> {
         val out = mutableListOf<Release>()
         val seen = mutableSetOf<String>()
+        var runtime = 0L
 
         runCatchingCancellable {
             val details = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
+            runtime = runtimeOf(details)
             out += parseDetectorReleases(details, season, episode)
         }
 
@@ -244,7 +246,7 @@ class MovieBoxApi {
         }
         runCatchingCancellable {
             val playInfo = request("GET", playInfoPath, null)
-            out += parsePlayInfo(playInfo, season, episode)
+            out += parsePlayInfo(playInfo, season, episode, runtime)
         }
 
         runCatchingCancellable {
@@ -410,17 +412,31 @@ class MovieBoxApi {
             .map { it.copy(mirrors = it.mirrors.map { m -> m.copy(direct = true, headers = listOf(Header("User-Agent", userAgent))) }) }
     }
 
-    private fun parsePlayInfo(payload: JsonElement, season: Int, episode: Int): List<Release> {
+    private fun parsePlayInfo(
+        payload: JsonElement,
+        season: Int,
+        episode: Int,
+        runtimeSeconds: Long,
+    ): List<Release> {
         val title = payload.str("title") ?: "MovieBox Stream"
         val out = mutableListOf<Release>()
         payload.array("streams").forEach { stream ->
             val streamUrl = stream.str("url").orEmpty()
+            val duration = stream.long("duration") ?: 0L
+            // Newer titles answer with a 15-minute /preview/ manifest. Playing
+            // or downloading that gives a clip instead of the film, so drop it
+            // and let the full resource from the resource list take its place.
+            if (isPreviewStream(streamUrl, duration, runtimeSeconds)) return@forEach
             val signCookie = stream.str("signCookie").orEmpty()
             val manifest = resolveDash(signCookie) ?: streamUrl.takeIf { it.startsWith("http") && !isPlaceholder(it) }
                 ?: return@forEach
-            val resolutions = (stream.str("resolutions") ?: payload.str("displayResolutions") ?: "1080,720,480")
+            val listed = (stream.str("resolutions") ?: payload.str("displayResolutions") ?: "1080,720,480")
                 .split(',').mapNotNull { it.trim().toIntOrNull() }.sortedDescending().distinct()
-                .ifEmpty { listOf(1080) }
+            // Every resolution in the list shares one manifest, so the stream
+            // is a single source, not one release per resolution. The label is
+            // read from the URL because the list is only a display hint: a
+            // "low/480p" manifest has just 480p even when it claims 1080,720,480.
+            val res = streamResolution(manifest, listed)
             val codec = stream.str("codecName") ?: stream.str("codec") ?: stream.str("format") ?: "MP4"
             val size = stream.long("size")
             val headers = buildList {
@@ -428,31 +444,54 @@ class MovieBoxApi {
                 add(Header("User-Agent", userAgent))
                 if (signCookie.isNotBlank()) add(Header("Cookie", signCookie.trimEnd(';').split(';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("; ")))
             }
-            resolutions.forEach { res ->
-                out.add(
-                    Release(
-                        provider = ProviderKind.MOVIEBOX,
-                        filename = if (season > 0 && episode > 0) {
-                            String.format(Locale.US, "%s S%02dE%02d %dp %s", title, season, episode, res, codec)
-                        } else {
-                            "$title ${res}p $codec"
-                        },
-                        quality = "${res}p",
-                        codec = codec,
-                        // Carrying the language lets the details panel list the
-                        // audio even when the title has no dub subjects.
-                        language = stream.str("language") ?: stream.str("lanName")
-                            ?: payload.str("language"),
-                        sizeBytes = size,
-                        season = season.takeIf { it > 0 },
-                        episode = episode.takeIf { it > 0 },
-                        mirrors = listOf(SourceMirror("${res}p $codec", manifest, headers, direct = true)),
-                        resourceId = stream.str("id"),
-                    )
+            out.add(
+                Release(
+                    provider = ProviderKind.MOVIEBOX,
+                    filename = if (season > 0 && episode > 0) {
+                        String.format(Locale.US, "%s S%02dE%02d %dp %s", title, season, episode, res, codec)
+                    } else {
+                        "$title ${res}p $codec"
+                    },
+                    quality = "${res}p",
+                    codec = codec,
+                    // Carrying the language lets the details panel list the
+                    // audio even when the title has no dub subjects.
+                    language = stream.str("language") ?: stream.str("lanName")
+                        ?: payload.str("language"),
+                    sizeBytes = size,
+                    season = season.takeIf { it > 0 },
+                    episode = episode.takeIf { it > 0 },
+                    mirrors = listOf(SourceMirror("${res}p $codec", manifest, headers, direct = true)),
+                    resourceId = stream.str("id"),
                 )
-            }
+            )
         }
         return out
+    }
+
+    /** Runtime of the subject in seconds, from the detail payload. */
+    private fun runtimeOf(details: JsonElement): Long {
+        val subject = details.obj("subject") ?: details
+        subject.long("durationSeconds")?.takeIf { it > 0 }?.let { return it }
+        val raw = subject.str("duration") ?: return 0
+        val hours = Regex("(\\d+)\\s*h", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+        val minutes = Regex("(\\d+)\\s*m", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+        return hours * 3600 + minutes * 60
+    }
+
+    private fun isPreviewStream(url: String, duration: Long, runtimeSeconds: Long): Boolean {
+        val path = url.substringBefore('?').lowercase()
+        if (path.contains("/preview/")) return true
+        // A stream that covers a small slice of a feature film is a preview
+        // even when its URL does not say so.
+        return runtimeSeconds > 1800 && duration > 0 && duration < runtimeSeconds * 0.6
+    }
+
+    private fun streamResolution(manifest: String, listed: List<Int>): Int {
+        val path = manifest.substringBefore('?')
+        LOW_RESOLUTION.find(path)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        DASH_RESOLUTION.find(path)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        return listed.firstOrNull() ?: 1080
     }
 
     private fun parseCaptions(payload: JsonElement): List<Subtitle> {
@@ -511,6 +550,9 @@ class MovieBoxApi {
     private companion object {
         /** Public web BFF used by the detail page; no client signature needed. */
         const val RECOMMEND_BASE = "https://h5-api.aoneroom.com/wefeed-h5api-bff"
+
+        val LOW_RESOLUTION = Regex("/low/(\\d{3,4})p/", RegexOption.IGNORE_CASE)
+        val DASH_RESOLUTION = Regex("/dash/.*?_(\\d{3,4})_", RegexOption.IGNORE_CASE)
     }
 
     private fun isPlaceholder(url: String): Boolean {

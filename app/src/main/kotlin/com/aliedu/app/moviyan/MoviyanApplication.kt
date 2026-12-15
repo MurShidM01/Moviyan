@@ -11,6 +11,7 @@ import com.aliedu.app.moviyan.data.prefs.Store
 import com.aliedu.app.moviyan.data.db.LibraryRepository
 import com.aliedu.app.moviyan.data.db.MoviyanDatabase
 import com.aliedu.app.moviyan.data.download.DownloadEngine
+import com.aliedu.app.moviyan.data.download.toDetails
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,8 +62,19 @@ class AppContainer(application: Application) {
     val store = Store(application)
     val db = MoviyanDatabase.build(application)
     val library = LibraryRepository(db)
-    val downloads = DownloadEngine(application, db.downloads(), scope)
     val repo = MediaRepository(store)
+    val downloads = DownloadEngine(application, db.downloads(), scope) { row ->
+        // A stored mirror URL can expire (MovieBox signs its links). Resolve
+        // the same quality again so the download can pick up where it stopped.
+        val details = row.toDetails()
+        val bundle = repo.releases(details, row.season, row.episode)
+        val release = bundle.releases.firstOrNull {
+            it.quality == row.quality &&
+                (it.season ?: 0) == row.season &&
+                (it.episode ?: 0) == row.episode
+        } ?: bundle.releases.firstOrNull { it.quality == row.quality }
+        release?.let { repo.resolve(it, details) }
+    }
 
     init {
         scope.launch {

@@ -69,6 +69,7 @@ import com.aliedu.app.moviyan.data.model.MediaId
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.ReleaseBundle
 import com.aliedu.app.moviyan.data.model.formatSize
+import com.aliedu.app.moviyan.data.model.isStreamOnly
 import com.aliedu.app.moviyan.data.prefs.ResumeEntry
 import com.aliedu.app.moviyan.ui.components.DownloadSheet
 import com.aliedu.app.moviyan.ui.components.AccentDot
@@ -241,7 +242,9 @@ fun DetailsScreen(
                         season = vm.selectedSeason,
                         episodes = season?.episodes?.map { it.number }.orEmpty(),
                         currentEpisode = vm.selectedEpisode,
-                        releases = bundle?.releases.orEmpty(),
+                        // Manifests (.mpd/.m3u8) stream fine but cannot be
+                        // downloaded as one file, so keep them out of the sheet.
+                        releases = bundle?.releases.orEmpty().filterNot { it.isStreamOnly },
                         busy = vm.downloadBusy,
                         onDismiss = { downloadSheet = false },
                         onDownloadReleases = {

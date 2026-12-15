@@ -76,6 +76,8 @@ class DownloadEngine(
     private val context: Context,
     private val dao: DownloadDao,
     private val scope: CoroutineScope,
+    /** Resolves a fresh signed URL when the stored one has expired. */
+    private val refreshSource: suspend (DownloadEntity) -> PlaybackSource? = { null },
 ) {
     private val live = MutableStateFlow<Map<String, Live>>(emptyMap())
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -306,9 +308,11 @@ class DownloadEngine(
             return@coroutineScope
         }
 
-        val headers = runCatching {
+        var headers = runCatching {
             DbJson.decodeFromString(ListSerializer(Header.serializer()), row.headersJson)
         }.getOrDefault(emptyList())
+        var url = row.url
+        var refreshed = false
 
         val written = AtomicLong(existing)
         val total = AtomicLong(row.totalBytes)
@@ -341,7 +345,7 @@ class DownloadEngine(
                 }
                 try {
                     val result = CronetNet.downloadTo(
-                        url = row.url,
+                        url = url,
                         target = part,
                         startOffset = existing,
                         headers = headerMap,
@@ -372,6 +376,24 @@ class DownloadEngine(
                         existing = if (part.exists()) part.length() else 0L
                         written.set(existing)
                         continue
+                    }
+                    // Signed CDN links expire; ask the provider for a fresh one
+                    // once instead of failing a paused or long download.
+                    if ((e.code == 401 || e.code == 403) && !refreshed) {
+                        refreshed = true
+                        val fresh = runCatchingCancellable { refreshSource(row) }.getOrNull()
+                        if (fresh != null && fresh.url != url) {
+                            url = fresh.url
+                            headers = fresh.headers
+                            dao.setSource(
+                                row.id,
+                                url,
+                                DbJson.encodeToString(ListSerializer(Header.serializer()), headers),
+                            )
+                            existing = if (part.exists()) part.length() else 0L
+                            written.set(existing)
+                            continue
+                        }
                     }
                     val reason = when (e.code) {
                         428 -> "This mirror needs a browser session — try another source"

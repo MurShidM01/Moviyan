@@ -112,6 +112,13 @@ data class Release(
     val directUrl: String? get() = mirrors.firstOrNull()?.url
 }
 
+/** An adaptive manifest (.mpd / .m3u8) cannot be saved as a single file. */
+val Release.isStreamOnly: Boolean
+    get() = mirrors.isNotEmpty() && mirrors.all { mirror ->
+        val path = mirror.url.substringBefore('?').substringBefore('#').lowercase()
+        path.endsWith(".mpd") || path.endsWith(".m3u8")
+    }
+
 @Serializable
 data class Subtitle(val name: String, val url: String, val lang: String? = null)
 

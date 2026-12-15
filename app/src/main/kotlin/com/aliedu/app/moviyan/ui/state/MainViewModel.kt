@@ -37,6 +37,7 @@ import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.ReleaseBundle
 import com.aliedu.app.moviyan.data.model.SearchBundle
+import com.aliedu.app.moviyan.data.model.isStreamOnly
 import com.aliedu.app.moviyan.data.provider.AddonConfig
 import com.aliedu.app.moviyan.data.provider.AddonRegistry
 import kotlinx.coroutines.CancellationException
@@ -818,7 +819,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         downloadBatchJob = viewModelScope.launch {
             downloadBusy = true
             try {
-                val targets = releases.distinctBy { "${it.provider}:${it.filename}" }
+                val targets = releases.filterNot { it.isStreamOnly }
+                    .distinctBy { "${it.provider}:${it.filename}" }
                 var added = 0
                 targets.forEachIndexed { index, release ->
                     downloadNotice = "Adding ${index + 1} of ${targets.size}…"
@@ -863,12 +865,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val bundle = runCatchingCancellable {
                         repo.releases(d, season, episode, activeKinds())
                     }.getOrNull() ?: return@forEachIndexed
+                    val saveable = bundle.copy(releases = bundle.releases.filterNot { it.isStreamOnly })
                     val picks = if (qualities.isEmpty()) {
-                        listOfNotNull(bestRelease(bundle))
+                        listOfNotNull(bestRelease(saveable))
                     } else {
                         qualities.mapNotNull { wanted ->
-                            bundle.releases.firstOrNull { it.quality?.equals(wanted, true) == true }
-                        }.ifEmpty { listOfNotNull(bestRelease(bundle)) }
+                            saveable.releases.firstOrNull { it.quality?.equals(wanted, true) == true }
+                        }.ifEmpty { listOfNotNull(bestRelease(saveable)) }
                     }
                     picks.forEach { release -> if (queueDownload(d, release)) added++ }
                 }
