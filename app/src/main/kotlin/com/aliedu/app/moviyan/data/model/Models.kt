@@ -110,6 +110,20 @@ data class Release(
             .replace(Regex("^download\\s+", RegexOption.IGNORE_CASE), "")
             .trim()
     val directUrl: String? get() = mirrors.firstOrNull()?.url
+
+    /**
+     * Stable identity for selection sets and deduplication. MovieBox hands out
+     * several resources that share one display title (for example a 360p and a
+     * 480p file both called "Pathaan"), so the filename alone cannot tell them
+     * apart.
+     */
+    val key: String
+        get() = buildString {
+            append(provider.name)
+            append(':').append(season ?: 0).append('x').append(episode ?: 0)
+            append(':').append(quality.orEmpty())
+            append(':').append(resourceId ?: directUrl?.substringBefore('?') ?: filename)
+        }
 }
 
 /** An adaptive manifest (.mpd / .m3u8) cannot be saved as a single file. */

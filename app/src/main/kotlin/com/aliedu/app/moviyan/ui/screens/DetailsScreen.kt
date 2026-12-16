@@ -242,9 +242,10 @@ fun DetailsScreen(
                         season = vm.selectedSeason,
                         episodes = season?.episodes?.map { it.number }.orEmpty(),
                         currentEpisode = vm.selectedEpisode,
-                        // Manifests (.mpd/.m3u8) stream fine but cannot be
-                        // downloaded as one file, so keep them out of the sheet.
-                        releases = bundle?.releases.orEmpty().filterNot { it.isStreamOnly },
+                        // Stream-only manifests are kept in the list and
+                        // marked "Stream only" so a title that cannot be saved
+                        // explains itself instead of showing an empty sheet.
+                        releases = bundle?.releases.orEmpty(),
                         busy = vm.downloadBusy,
                         onDismiss = { downloadSheet = false },
                         onDownloadReleases = {
@@ -619,7 +620,7 @@ private fun ResourcesBlock(
                             SourceRow(
                                 release = release,
                                 resolving = vm.resolvingRelease?.let {
-                                    it.resourceId == release.resourceId && it.filename == release.filename
+                                    it.key == release.key
                                 } == true,
                                 onPlay = { vm.play(d, release) },
                             )
@@ -976,6 +977,7 @@ private fun SourceRow(
                     release.codec?.let { add(it) }
                     release.language?.let { add(it) }
                     formatSize(release.sizeBytes)?.let { add(it) }
+                    if (release.isStreamOnly) add("Stream only")
                     add(release.sourceLabel)
                 }.joinToString(" · ")
                 Text(

@@ -820,7 +820,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             downloadBusy = true
             try {
                 val targets = releases.filterNot { it.isStreamOnly }
-                    .distinctBy { "${it.provider}:${it.filename}" }
+                    .distinctBy { it.key }
+                if (targets.isEmpty()) {
+                    downloadNotice = "This source can only be streamed"
+                    clearNoticeLater()
+                    return@launch
+                }
                 var added = 0
                 targets.forEachIndexed { index, release ->
                     downloadNotice = "Adding ${index + 1} of ${targets.size}…"

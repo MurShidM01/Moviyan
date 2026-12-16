@@ -189,7 +189,7 @@ class DownloadEngine(
                 subtitlesJson = DbJson.encodeToString(ListSerializer(Subtitle.serializer()), source.subtitles),
                 fileName = name,
                 filePath = file.absolutePath,
-                totalBytes = 0,
+                totalBytes = release.sizeBytes?.takeIf { it > 0 } ?: 0,
                 downloadedBytes = 0,
                 status = DownloadStatus.QUEUED,
                 error = null,

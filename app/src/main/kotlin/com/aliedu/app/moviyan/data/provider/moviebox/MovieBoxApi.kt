@@ -27,6 +27,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.util.Base64
 import android.util.Log
 import java.util.Locale
@@ -52,6 +54,7 @@ class MovieBoxApi {
     @Volatile private var token: String? = null
     @Volatile private var tokenExpiry: Long = 0
     @Volatile private var hostIndex = 0
+    private val tokenLock = Mutex()
 
     val userAgent: String get() = identity.userAgent
 
@@ -79,19 +82,27 @@ class MovieBoxApi {
         // Read the volatile field once: another request may clear it between a
         // validity check and a `token!!`, which would crash instead of logging in.
         val cached = token
-        if (cached != null && cached.isNotBlank() &&
-            (tokenExpiry == 0L || System.currentTimeMillis() / 1000 + 60 < tokenExpiry)
-        ) {
+        if (cached != null && cached.isNotBlank() && fresh(cached)) {
             return cached
         }
-        return login()
+        // Several pages (preview, details, a queued download) can ask for a
+        // token at the same time; one login is enough for all of them.
+        return tokenLock.withLock {
+            val again = token
+            if (again != null && again.isNotBlank() && fresh(again)) again else login()
+        }
     }
+
+    private fun fresh(jwt: String): Boolean =
+        tokenExpiry == 0L || System.currentTimeMillis() / 1000 + 60 < tokenExpiry
 
     private suspend fun request(method: String, path: String, body: String?): JsonElement {
         var auth = ensureToken()
         var result = runCatchingCancellable { requestHosts(method, path, body, auth) }
         if (result.isFailure || (result.getOrNull()?.let { it.str("error") } != null)) {
-            token = null
+            // Only drop the token this call used: a parallel request may have
+            // refreshed it while ours was in flight.
+            if (token == auth) token = null
             auth = ensureToken()
             result = runCatchingCancellable { requestHosts(method, path, body, auth) }
         }
@@ -125,8 +136,21 @@ class MovieBoxApi {
                     continue
                 }
                 val parsed = Net.json.parseToJsonElement(response.body)
+                val data = parsed.obj("data")
+                if (data != null) {
+                    hostIndex = idx
+                    return data
+                }
+                // Some failures arrive as HTTP 200 with a non-zero code, which
+                // used to look like an empty catalogue instead of an error.
+                val code = parsed.int("code")
+                if (code != null && code != 0) {
+                    lastError = IllegalStateException(parsed.str("message") ?: "MovieBox error $code")
+                    hostIndex = (idx + 1) % hosts.size
+                    continue
+                }
                 hostIndex = idx
-                return parsed.obj("data") ?: parsed
+                return parsed
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 // Rotating to the next host after a cancellation would keep the
                 // request alive after the caller abandoned it. A per-host
@@ -232,11 +256,13 @@ class MovieBoxApi {
         val out = mutableListOf<Release>()
         val seen = mutableSetOf<String>()
         var runtime = 0L
+        var language: String? = null
 
         runCatchingCancellable {
             val details = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
             runtime = runtimeOf(details)
-            out += parseDetectorReleases(details, season, episode)
+            language = subjectLanguage(details, id)
+            out += parseDetectorReleases(details, season, episode, language)
         }
 
         val playInfoPath = if (season == 0 && episode == 0) {
@@ -246,22 +272,39 @@ class MovieBoxApi {
         }
         runCatchingCancellable {
             val playInfo = request("GET", playInfoPath, null)
-            out += parsePlayInfo(playInfo, season, episode, runtime)
+            out += parsePlayInfo(playInfo, season, episode, runtime, language)
         }
 
-        runCatchingCancellable {
-            val resourcePath = if (season == 0 && episode == 0) {
-                "/wefeed-mobile-bff/subject-api/resource?subjectId=$id&page=1&perPage=20"
-            } else {
-                "/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$id&page=1&perPage=20&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution=0&se=$season&epFrom=$episode&epTo=$episode&isVip=true"
+        // A title can answer one endpoint with empty links while the other one
+        // still carries the direct mp4, so try both before giving up on a
+        // downloadable source.
+        val resourcePaths = if (season == 0 && episode == 0) {
+            listOf(
+                "/wefeed-mobile-bff/subject-api/resource?subjectId=$id&page=1&perPage=20",
+                "/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$id&page=1&perPage=20" +
+                    "&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution=0&se=0&epFrom=0&epTo=0&isVip=true",
+            )
+        } else {
+            listOf(
+                "/wefeed-mobile-bff/subject-api/resource/v2?subjectId=$id&page=1&perPage=20" +
+                    "&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution=0" +
+                    "&se=$season&epFrom=$episode&epTo=$episode&isVip=true",
+                "/wefeed-mobile-bff/subject-api/resource?subjectId=$id&page=1&perPage=20",
+            )
+        }
+        for (resourcePath in resourcePaths) {
+            var added = 0
+            runCatchingCancellable {
+                val res = request("GET", resourcePath, null)
+                res.array("list").forEach { item ->
+                    val rel = parseResourceItem(item, language)
+                    if ((season != 0 || episode != 0) && (rel.season != season || rel.episode != episode)) return@forEach
+                    if (rel.mirrors.isEmpty()) return@forEach
+                    out += rel
+                    added++
+                }
             }
-            val res = request("GET", resourcePath, null)
-            res.array("list").forEach { item ->
-                val rel = parseResourceItem(item)
-                if ((season != 0 || episode != 0) && (rel.season != season || rel.episode != episode)) return@forEach
-                if (rel.mirrors.isEmpty()) return@forEach
-                out += rel
-            }
+            if (added > 0) break
         }
 
         val unique = out.filter { rel ->
@@ -348,28 +391,31 @@ class MovieBoxApi {
         )
     }
 
-    private fun parseResourceItem(item: JsonElement): Release {
+    private fun parseResourceItem(item: JsonElement, defaultLanguage: String? = null): Release {
         val resourceId = item.str("resourceId") ?: item.str("id")
         val link = item.str("resourceLink") ?: item.str("url")
         val usable = link?.takeIf { it.startsWith("http") && !isPlaceholder(it) }
         val mirrors = if (usable != null) {
             listOf(SourceMirror(item.str("uploadBy") ?: item.str("source") ?: "Direct", usable))
         } else emptyList()
+        val quality = item.str("resolution")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+            ?: item.str("title")?.let { com.aliedu.app.moviyan.core.Text.resolutionFromLink(it) }
+            ?: item.str("sourceUrl")?.let { com.aliedu.app.moviyan.core.Text.resolutionFromLink(it) }
         return Release(
             provider = ProviderKind.MOVIEBOX,
             filename = item.str("fileName") ?: item.str("title") ?: "Unknown Release",
             // The API mixes "1080" with "4K"; appending "p" blindly turned the
             // latter into "4Kp", which then ranked below a 1080p file.
-            quality = item.str("resolution")?.let { raw ->
-                val clean = raw.trim()
+            quality = quality?.let { clean ->
                 when {
                     clean.endsWith("p", true) || !clean.all(Char::isDigit) -> clean
                     else -> "${clean}p"
                 }
-            } ?: item.int("resolution")?.let { "${it}p" },
+            },
             codec = item.str("codecName") ?: item.str("codec"),
-            language = item.str("language") ?: item.str("lanName"),
-            sizeBytes = item.long("size") ?: com.aliedu.app.moviyan.core.Text.parseSize(item.str("size")),
+            language = item.str("language") ?: item.str("lanName") ?: defaultLanguage,
+            sizeBytes = item.long("size") ?: item.long("firstSize")
+                ?: com.aliedu.app.moviyan.core.Text.parseSize(item.str("size")),
             season = item.int("se"),
             episode = item.int("ep"),
             mirrors = mirrors,
@@ -377,7 +423,12 @@ class MovieBoxApi {
         )
     }
 
-    private fun parseDetectorReleases(details: JsonElement, season: Int, episode: Int): List<Release> {
+    private fun parseDetectorReleases(
+        details: JsonElement,
+        season: Int,
+        episode: Int,
+        defaultLanguage: String? = null,
+    ): List<Release> {
         val detectors = details.array("resourceDetectors")
         val title = details.str("title").orEmpty()
         val items = mutableListOf<JsonElement>()
@@ -406,7 +457,7 @@ class MovieBoxApi {
             com.aliedu.app.moviyan.core.Text.resolutionFromLink(source)?.let { map["resolution"] = JsonPrimitive(it) }
             items += JsonObject(map)
         }
-        return items.map { parseResourceItem(it) }
+        return items.map { parseResourceItem(it, defaultLanguage) }
             .filter { (it.season ?: 0) == season && (it.episode ?: 0) == episode }
             .filter { it.directUrl != null }
             .map { it.copy(mirrors = it.mirrors.map { m -> m.copy(direct = true, headers = listOf(Header("User-Agent", userAgent))) }) }
@@ -417,6 +468,7 @@ class MovieBoxApi {
         season: Int,
         episode: Int,
         runtimeSeconds: Long,
+        defaultLanguage: String? = null,
     ): List<Release> {
         val title = payload.str("title") ?: "MovieBox Stream"
         val out = mutableListOf<Release>()
@@ -457,7 +509,7 @@ class MovieBoxApi {
                     // Carrying the language lets the details panel list the
                     // audio even when the title has no dub subjects.
                     language = stream.str("language") ?: stream.str("lanName")
-                        ?: payload.str("language"),
+                        ?: payload.str("language") ?: defaultLanguage,
                     sizeBytes = size,
                     season = season.takeIf { it > 0 },
                     episode = episode.takeIf { it > 0 },
@@ -467,6 +519,19 @@ class MovieBoxApi {
             )
         }
         return out
+    }
+
+    /** Audio language of the subject that is open, taken from its dub entry. */
+    private fun subjectLanguage(details: JsonElement, id: String): String? {
+        val subject = details.obj("subject") ?: details
+        subject.array("dubs")
+            .firstOrNull { it.str("subjectId") == id || it.str("id") == id }
+            ?.let { it.str("lanName") ?: it.str("language") }
+            ?.replace(Regex("\\s+dub$", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("original audio", true) }
+            ?.let { return it }
+        return subject.str("language")?.substringBefore(',')?.trim()?.takeIf { it.isNotBlank() }
     }
 
     /** Runtime of the subject in seconds, from the detail payload. */

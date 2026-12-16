@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliedu.app.moviyan.data.model.Release
 import com.aliedu.app.moviyan.data.model.formatSize
+import com.aliedu.app.moviyan.data.model.isStreamOnly
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.onAccent
 
@@ -65,8 +67,22 @@ fun DownloadSheet(
 ) {
     val palette = LocalMoviyanPalette.current
     var chosenEpisodes by remember(season) { mutableStateOf(setOf(currentEpisode)) }
-    var chosenReleases by remember(releases) { mutableStateOf(emptySet<String>()) }
+    // Keep the selection across a reload of the same title. Keying this on
+    // `releases` reset the ticks whenever the source list was rebuilt, which
+    // made the Download button fall back to "0 files" right after picking one.
+    var chosenReleases by remember { mutableStateOf(emptySet<String>()) }
     var chosenQualities by remember(releases) { mutableStateOf(emptySet<String>()) }
+
+    val downloadable = remember(releases) { releases.filterNot { it.isStreamOnly } }
+    val downloadableKeys = remember(downloadable) { downloadable.map { it.key }.toSet() }
+    val episodeNumbers = remember(episodes) { episodes.toSet() }
+
+    LaunchedEffect(downloadableKeys) {
+        chosenReleases = chosenReleases.intersect(downloadableKeys)
+    }
+    LaunchedEffect(episodeNumbers) {
+        chosenEpisodes = chosenEpisodes.intersect(episodeNumbers)
+    }
 
     val qualities = remember(releases) {
         releases.mapNotNull { it.quality?.takeIf { q -> q.isNotBlank() } }
@@ -211,12 +227,13 @@ fun DownloadSheet(
                 } else {
                     SectionHeader(
                         label = "Sources",
-                        action = if (chosenReleases.size == releases.size && releases.isNotEmpty()) "Clear" else "Select all",
+                        action = if (downloadable.isEmpty()) null
+                        else if (chosenReleases.size == downloadable.size) "Clear" else "Select all",
                         onAction = {
-                            chosenReleases = if (chosenReleases.size == releases.size) {
+                            chosenReleases = if (chosenReleases.size == downloadable.size) {
                                 emptySet()
                             } else {
-                                releases.map { it.key }.toSet()
+                                downloadableKeys
                             }
                         },
                     )
@@ -227,17 +244,29 @@ fun DownloadSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    } else if (downloadable.isEmpty()) {
+                        Text(
+                            "Only a streaming source is available for this title — no file can be saved. " +
+                                "Switch audio in Resources to look for a downloadable track.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
                     }
                     releases.forEach { release ->
-                        val selected = release.key in chosenReleases
+                        val streamOnly = release.isStreamOnly
+                        val selected = !streamOnly && release.key in chosenReleases
                         ReleaseRow(
                             release = release,
                             selected = selected,
+                            downloadable = !streamOnly,
                             onClick = {
-                                chosenReleases = if (selected) {
-                                    chosenReleases - release.key
-                                } else {
-                                    chosenReleases + release.key
+                                if (!streamOnly) {
+                                    chosenReleases = if (selected) {
+                                        chosenReleases - release.key
+                                    } else {
+                                        chosenReleases + release.key
+                                    }
                                 }
                             },
                         )
@@ -250,8 +279,11 @@ fun DownloadSheet(
             AccentButton(
                 text = when {
                     busy -> "Adding…"
+                    isSeries && chosenEpisodes.isEmpty() -> "Select an episode"
                     isSeries && chosenEpisodes.size != 1 -> "Download ${chosenEpisodes.size} episodes"
                     isSeries -> "Download episode ${chosenEpisodes.firstOrNull() ?: ""}"
+                    downloadable.isEmpty() -> "No download available"
+                    chosenReleases.isEmpty() -> "Select a source"
                     chosenReleases.size != 1 -> "Download ${chosenReleases.size} files"
                     else -> "Download"
                 },
@@ -262,7 +294,9 @@ fun DownloadSheet(
                     if (isSeries) {
                         onDownloadEpisodes(season, chosenEpisodes.toList(), chosenQualities)
                     } else {
-                        onDownloadReleases(releases.filter { it.key in chosenReleases })
+                        val picked = releases.filter { it.key in chosenReleases && !it.isStreamOnly }
+                        if (picked.isEmpty()) return@AccentButton
+                        onDownloadReleases(picked)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -296,7 +330,12 @@ private fun SectionHeader(label: String, action: String?, onAction: () -> Unit) 
 }
 
 @Composable
-private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit) {
+private fun ReleaseRow(
+    release: Release,
+    selected: Boolean,
+    downloadable: Boolean,
+    onClick: () -> Unit,
+) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(15.dp)
     Pressable(onClick = onClick) {
@@ -306,7 +345,7 @@ private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit)
                 .clip(shape)
                 .background(
                     if (selected) palette.accent.copy(alpha = 0.14f)
-                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (downloadable) 0.34f else 0.2f)
                 )
                 .padding(11.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -317,7 +356,7 @@ private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit)
                     .clip(CircleShape)
                     .background(
                         if (selected) palette.accent
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = if (downloadable) 0.12f else 0.05f)
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -341,6 +380,7 @@ private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit)
                 )
                 Spacer(Modifier.height(2.dp))
                 val meta = buildList {
+                    if (!downloadable) add("Stream only")
                     add(release.provider.short)
                     release.codec?.takeIf { it.isNotBlank() }?.let { add(it) }
                     release.language?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -357,5 +397,3 @@ private fun ReleaseRow(release: Release, selected: Boolean, onClick: () -> Unit)
         }
     }
 }
-
-private val Release.key: String get() = "${provider}:${filename}"

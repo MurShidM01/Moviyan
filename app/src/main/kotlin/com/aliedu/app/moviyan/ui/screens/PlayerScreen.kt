@@ -1109,7 +1109,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
         // when a title has many mirrors instead of squeezing them together.
         val qualityOptions = remember(release, vm.playbackReleases) {
             (listOf(release) + vm.playbackReleases)
-                .distinctBy { "${it.provider}:${it.filename}" }
+                .distinctBy { it.key }
                 .sortedWith(
                     compareByDescending<Release> { it.resolution }
                         .thenBy { it.provider.short }
@@ -1135,7 +1135,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                 },
                 onQuality = { chosen ->
                     sheet = Sheet.NONE
-                    if (chosen.provider != release.provider || chosen.filename != release.filename) {
+                    if (chosen.key != release.key) {
                         carryPosition = player.currentPosition
                         switching = true
                         vm.play(details, chosen)
@@ -1542,8 +1542,7 @@ private fun TrackPanel(
                         )
                         Spacer(Modifier.height(6.dp))
                         qualities.forEach { option ->
-                            val selected = option.provider == current.provider &&
-                                option.filename == current.filename
+                            val selected = option.key == current.key
                             TrackRow(
                                 label = qualityLabel(option),
                                 selected = selected,

@@ -200,7 +200,7 @@ class MediaRepository(private val store: Store) {
         currentCoroutineContext().ensureActive()
 
         val releases = found
-            .distinctBy { it.directUrl ?: "${it.provider}:${it.filename}" }
+            .distinctBy { it.key }
             .sortedWith(compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes })
 
         ReleaseBundle(
