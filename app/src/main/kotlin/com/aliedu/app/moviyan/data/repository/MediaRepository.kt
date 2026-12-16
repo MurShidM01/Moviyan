@@ -1,5 +1,6 @@
 package com.aliedu.app.moviyan.data.repository
 
+import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.HomeRow
 import com.aliedu.app.moviyan.data.model.MediaDetails
@@ -15,6 +16,7 @@ import com.aliedu.app.moviyan.data.provider.CinemetaProvider
 import com.aliedu.app.moviyan.data.provider.CircleFtpProvider
 import com.aliedu.app.moviyan.data.provider.DhakaFlixProvider
 import com.aliedu.app.moviyan.data.provider.DramachiProvider
+import com.aliedu.app.moviyan.data.provider.FilmyFlowProvider
 import com.aliedu.app.moviyan.data.provider.FourKHdHubProvider
 import com.aliedu.app.moviyan.data.provider.MovieBoxProvider
 import com.aliedu.app.moviyan.data.provider.Provider
@@ -31,6 +33,7 @@ private val NON_ALNUM = Regex("[^a-z0-9]")
 
 class MediaRepository(private val store: Store) {
     private val all: List<Provider> = listOf(
+        FilmyFlowProvider(),
         MovieBoxProvider(),
         FourKHdHubProvider(),
         DramachiProvider(),
@@ -109,10 +112,23 @@ class MediaRepository(private val store: Store) {
         currentCoroutineContext().ensureActive()
 
         val seen = mutableSetOf<String>()
+        // Two sources that share a catalogue (FilmyFlow mirrors MovieBox) would
+        // otherwise repeat every shelf and poster; keep the first copy.
+        val seenTitles = mutableListOf<Pair<String, CatalogItem>>()
         val rows = mutableListOf<HomeRow>()
         shelves.forEach { list ->
             list.forEach { row ->
-                val items = row.items.filter { seen.add(it.id.key) }
+                val items = row.items.filter { item ->
+                    if (!seen.add(item.id.key)) return@filter false
+                    val title = normalise(item.title)
+                    val duplicate = title.isNotBlank() && seenTitles.any { (existingTitle, existing) ->
+                        existingTitle == title &&
+                            existing.type == item.type &&
+                            (existing.year == null || item.year == null || existing.year == item.year)
+                    }
+                    if (!duplicate) seenTitles += title to item
+                    !duplicate
+                }
                 if (items.isNotEmpty()) rows += HomeRow(row.title, items)
             }
         }
@@ -260,7 +276,9 @@ class MediaRepository(private val store: Store) {
 }
 
 private fun Throwable.friendly(): String {
-    android.util.Log.e("MoviyanNet", "provider failure: ${javaClass.simpleName}: $message")
+    if (BuildConfig.DEBUG) {
+        android.util.Log.e("MoviyanNet", "provider failure: ${javaClass.simpleName}: $message")
+    }
     val message = message ?: javaClass.simpleName
     return when {
         message.contains("Unable to resolve host", true) ||

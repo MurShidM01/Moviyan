@@ -45,6 +45,7 @@ data class Prefs(
     val theme: String = "system",
     val enabledProviders: Set<String> = setOf(
         ProviderKind.MOVIEBOX.name,
+        ProviderKind.FILMYFLOW.name,
         ProviderKind.FOURKHDHUB.name,
         ProviderKind.DRAMACHI.name,
         ProviderKind.CINEMETA.name,
@@ -76,6 +77,7 @@ class Store(private val context: Context) {
     private object Keys {
         val THEME = stringPreferencesKey("theme")
         val PROVIDERS = stringPreferencesKey("providers")
+        val PROVIDERS_MIGRATED = stringPreferencesKey("providers_migrated")
         val ADDONS = stringPreferencesKey("addons")
         val FAVORITES = stringPreferencesKey("favorites")
         val HISTORY = stringPreferencesKey("history")
@@ -91,6 +93,10 @@ class Store(private val context: Context) {
         Prefs(
             theme = p[Keys.THEME] ?: "system",
             enabledProviders = p[Keys.PROVIDERS]?.split(',')?.filter { it.isNotBlank() }?.toSet()
+                ?.let { stored ->
+                    if (p[Keys.PROVIDERS_MIGRATED] == "1" || stored.isEmpty()) stored
+                    else stored + ProviderKind.FILMYFLOW.name
+                }
                 ?: Prefs().enabledProviders,
             addons = decode(p[Keys.ADDONS], ListSerializer(AddonConfig.serializer()), DEFAULT_ADDONS),
             favorites = decode(p[Keys.FAVORITES], ListSerializer(CatalogItem.serializer()), emptyList()),
@@ -119,10 +125,13 @@ class Store(private val context: Context) {
      * tapped quickly, because both wrote the same stale set.
      */
     suspend fun toggleProvider(name: String) = edit { p ->
-        val current = p[Keys.PROVIDERS]?.split(',')?.filter { it.isNotBlank() }?.toSet()
+        val stored = p[Keys.PROVIDERS]?.split(',')?.filter { it.isNotBlank() }?.toSet()
             ?: Prefs().enabledProviders
+        val current = if (p[Keys.PROVIDERS_MIGRATED] == "1" || stored.isEmpty()) stored
+        else stored + ProviderKind.FILMYFLOW.name
         p[Keys.PROVIDERS] =
             (if (name in current) current - name else current + name).joinToString(",")
+        p[Keys.PROVIDERS_MIGRATED] = "1"
     }
 
     suspend fun setAddons(addons: List<AddonConfig>) {

@@ -207,16 +207,25 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
 
     val player = remember(source.url) {
         val headers = source.headers.associate { it.name to it.value }
+        // A source that names its own user agent (FilmyFlow's CDN answers 428
+        // to the generic player UA) must keep it; the player default is only
+        // for sources that do not send one.
+        val userAgent = source.headers
+            .firstOrNull { it.name.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: Net.MEDIA_UA
+        val requestHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
         val okhttp = OkHttpDataSource.Factory(Net.client)
-            .setUserAgent(Net.MEDIA_UA)
-            .setDefaultRequestProperties(headers)
+            .setUserAgent(userAgent)
+            .setDefaultRequestProperties(requestHeaders)
         // Stream through Cronet when available: the same CDNs that serve the
         // downloads reject OkHttp's TLS fingerprint with 428/429. OkHttp stays
         // as the fallback factory for devices where Cronet failed to start.
         val httpFactory = CronetNet.cronetEngine?.let { engine ->
             CronetDataSource.Factory(engine, CronetNet.playbackExecutor)
-                .setDefaultRequestProperties(headers)
-                .setUserAgent(Net.MEDIA_UA)
+                .setDefaultRequestProperties(requestHeaders)
+                .setUserAgent(userAgent)
                 .setConnectionTimeoutMs(15_000)
                 .setReadTimeoutMs(25_000)
                 .setFallbackFactory(okhttp)

@@ -454,17 +454,23 @@ private fun buildTrailerPlayer(
     // or a particular user agent, so the preview sends the same headers the
     // full player would.
     val request = headers.associate { it.name to it.value }
+    val userAgent = headers
+        .firstOrNull { it.name.equals("User-Agent", ignoreCase = true) }
+        ?.value
+        ?.takeIf { it.isNotBlank() }
+        ?: Net.MEDIA_UA
+    val requestHeaders = request.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
     val okhttp = OkHttpDataSource.Factory(Net.client)
-        .setUserAgent(Net.MEDIA_UA)
-    if (request.isNotEmpty()) okhttp.setDefaultRequestProperties(request)
+        .setUserAgent(userAgent)
+    if (requestHeaders.isNotEmpty()) okhttp.setDefaultRequestProperties(requestHeaders)
     // Same CDN behaviour as the full player: Cronet first, OkHttp as fallback.
     val httpFactory = CronetNet.cronetEngine?.let { engine ->
         val cronet = CronetDataSource.Factory(engine, CronetNet.playbackExecutor)
-            .setUserAgent(Net.MEDIA_UA)
+            .setUserAgent(userAgent)
             .setConnectionTimeoutMs(15_000)
             .setReadTimeoutMs(25_000)
             .setFallbackFactory(okhttp)
-        if (request.isNotEmpty()) cronet.setDefaultRequestProperties(request)
+        if (requestHeaders.isNotEmpty()) cronet.setDefaultRequestProperties(requestHeaders)
         cronet
     } ?: okhttp
     val dataSource = DefaultDataSource.Factory(context, httpFactory)

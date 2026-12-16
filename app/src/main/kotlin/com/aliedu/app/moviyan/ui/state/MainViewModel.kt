@@ -163,6 +163,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var searchProviders by mutableStateOf(
         setOf(
             ProviderKind.MOVIEBOX,
+            ProviderKind.FILMYFLOW,
             ProviderKind.FOURKHDHUB,
             ProviderKind.DRAMACHI,
             ProviderKind.CINEMETA,
@@ -748,7 +749,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (t: Throwable) {
-                Log.w("MoviyanUpdate", "Update download failed", t)
+                if (BuildConfig.DEBUG) Log.w("MoviyanUpdate", "Update download failed", t)
                 val friendly = ErrorText.of(t).let {
                     if (it == ErrorText.GENERIC) "The update couldn't be downloaded. Try again." else it
                 }
@@ -865,12 +866,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val ordered = episodes.distinct().sorted()
                 var added = 0
+                var streamOnlyOnly = false
                 ordered.forEachIndexed { index, episode ->
                     downloadNotice = "Adding ${index + 1} of ${ordered.size}…"
                     val bundle = runCatchingCancellable {
                         repo.releases(d, season, episode, activeKinds())
                     }.getOrNull() ?: return@forEachIndexed
                     val saveable = bundle.copy(releases = bundle.releases.filterNot { it.isStreamOnly })
+                    if (saveable.releases.isEmpty() && bundle.releases.any { it.isStreamOnly }) {
+                        streamOnlyOnly = true
+                    }
                     val picks = if (qualities.isEmpty()) {
                         listOfNotNull(bestRelease(saveable))
                     } else {
@@ -881,6 +886,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     picks.forEach { release -> if (queueDownload(d, release)) added++ }
                 }
                 downloadNotice = when {
+                    added == 0 && streamOnlyOnly -> "This episode can only be streamed"
                     added == 0 -> "None of these sources could be downloaded"
                     added == 1 -> "Download added"
                     else -> "$added downloads added"

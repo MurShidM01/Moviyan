@@ -130,6 +130,12 @@ fun DetailsScreen(
             val resume = vm.resumePoint?.takeIf { it.durationMs > 0 && it.positionMs > 8_000 }
             val season = d.seasons.firstOrNull { it.number == vm.selectedSeason } ?: d.seasons.firstOrNull()
             val hasReleases = !bundle?.releases.isNullOrEmpty()
+            val episodeSheet = d.isSeries && !season?.episodes.isNullOrEmpty()
+            val downloadableReleases = bundle?.releases.orEmpty().filterNot { it.isStreamOnly }
+            // A movie that only ships a DASH manifest cannot be saved, so the
+            // Download action stays out of the way instead of opening an
+            // unusable sheet.
+            val canDownload = if (episodeSheet) hasReleases else downloadableReleases.isNotEmpty()
             val loadingSources = vm.releases is Loadable.Idle || vm.releases is Loadable.Loading
             val sourcesFailed = vm.releases is Loadable.Failed
 
@@ -208,7 +214,7 @@ fun DetailsScreen(
                     item { ForYouBlock(vm, onOpen) }
                 }
 
-                if (hasReleases) {
+                if (hasReleases && canDownload) {
                     ExtendedFloatingActionButton(
                         onClick = { downloadSheet = true },
                         icon = {
@@ -238,7 +244,7 @@ fun DetailsScreen(
                 if (downloadSheet) {
                     DownloadSheet(
                         heading = d.title,
-                        isSeries = d.isSeries && !season?.episodes.isNullOrEmpty(),
+                        isSeries = episodeSheet,
                         season = vm.selectedSeason,
                         episodes = season?.episodes?.map { it.number }.orEmpty(),
                         currentEpisode = vm.selectedEpisode,

@@ -164,6 +164,7 @@ fun SettingsScreen(vm: MainViewModel) {
                             Text(
                                 when (kind) {
                                     ProviderKind.MOVIEBOX -> "Fast JSON API · widest catalogue"
+                                    ProviderKind.FILMYFLOW -> "MovieBox catalogue · direct MP4 streams"
                                     ProviderKind.FOURKHDHUB -> "Direct mirrors · up to 4K"
                                     ProviderKind.DRAMACHI -> "Asian dramas & anime"
                                     ProviderKind.CINEMETA -> "Mainstream movies & series · IMDb"

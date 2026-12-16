@@ -6,6 +6,7 @@ import java.util.Locale
 @Serializable
 enum class ProviderKind(val label: String, val short: String) {
     MOVIEBOX("MovieBox", "MovieBox"),
+    FILMYFLOW("FilmyFlow", "FilmyFlow"),
     FOURKHDHUB("4KHDHub", "4KHDHub"),
     DRAMACHI("Dramachi", "Dramachi"),
     CINEMETA("Cinemeta", "Cine"),
