@@ -11,7 +11,7 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Version follows the build date: versionCode YYYYMMDD, versionName vYYYY.MM.DD.
+// Version follows the build date: versionCode YYYYMMDD*100+revision, versionName vYYYY.MM.DD[.revision].
 // The build host is often a Linux container whose clock stays on UTC, which is
 // a day behind the phone for a few hours after local midnight. Resolve the
 // device's own zone so the version always matches the calendar date the build
@@ -39,10 +39,19 @@ val buildZone: TimeZone = buildTimeZone()
 val buildStamp: String = SimpleDateFormat("yyyyMMdd", Locale.US)
     .apply { timeZone = buildZone }
     .format(Date())
+// Two releases can land on one day; the revision keeps the second build
+// installable over the first without waiting for tomorrow's date stamp.
+val buildRevision: Int = (providers.gradleProperty("moviyan.buildRevision").orNull
+    ?: System.getenv("MOVIYAN_BUILD_REVISION"))
+    ?.toIntOrNull()
+    ?.coerceIn(0, 99)
+    ?: 0
+val buildVersionCode: Int = buildStamp.toInt() * 100 + buildRevision
 val buildVersionName: String =
-    "v${buildStamp.substring(0, 4)}.${buildStamp.substring(4, 6)}.${buildStamp.substring(6, 8)}"
+    "v${buildStamp.substring(0, 4)}.${buildStamp.substring(4, 6)}.${buildStamp.substring(6, 8)}" +
+        if (buildRevision > 0) ".$buildRevision" else ""
 
-logger.lifecycle("Moviyan build $buildStamp ($buildVersionName) in ${buildZone.id}")
+logger.lifecycle("Moviyan build $buildStamp r$buildRevision ($buildVersionName, code $buildVersionCode) in ${buildZone.id}")
 
 android {
     namespace = "com.aliedu.app.moviyan"
@@ -53,7 +62,7 @@ android {
         applicationId = "com.aliedu.app.moviyan"
         minSdk = 24
         targetSdk = 36
-        versionCode = buildStamp.toInt()
+        versionCode = buildVersionCode
         versionName = buildVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -68,16 +77,29 @@ android {
         buildConfigField("String", "RELEASES_API", "\"https://api.github.com/repos/MurShidM01/Moviyan/releases/latest\"")
     }
 
-    // GitHub-only distribution: the release build is signed with the local debug
-    // keystore so anyone can install it without a Play Console upload key.
-    val debugKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+    // Release builds are signed with a dedicated private keystore. The file and
+    // passwords live outside the repository (local Gradle properties or env),
+    // never in source control.
+    val releaseKeystore = file(
+        providers.gradleProperty("moviyan.release.storeFile").orNull
+            ?: System.getenv("MOVIYAN_STORE_FILE")
+            ?: "${System.getProperty("user.home")}/.android/moviyan-release.keystore"
+    )
+    val releaseStorePassword = providers.gradleProperty("moviyan.release.storePassword").orNull
+        ?: System.getenv("MOVIYAN_STORE_PASSWORD")
+    val releaseKeyAlias = providers.gradleProperty("moviyan.release.keyAlias").orNull
+        ?: System.getenv("MOVIYAN_KEY_ALIAS")
+        ?: "moviyan"
+    val releaseKeyPassword = providers.gradleProperty("moviyan.release.keyPassword").orNull
+        ?: System.getenv("MOVIYAN_KEY_PASSWORD")
+        ?: releaseStorePassword
     signingConfigs {
-        if (debugKeystore.exists()) {
-            create("github") {
-                storeFile = debugKeystore
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
+        if (releaseKeystore.exists() && !releaseStorePassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -86,7 +108,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("github") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -42,8 +42,8 @@ class UpdatesTest {
 
     @Test
     fun `unpadded date tags compare by calendar day`() {
-        assertEquals(20261204, Updates.codeOf("v2026.12.4"))
-        assertEquals(20261203, Updates.codeOf("v2026.12.03"))
+        assertEquals(2026120400, Updates.codeOf("v2026.12.4"))
+        assertEquals(2026120300, Updates.codeOf("v2026.12.03"))
         assertTrue(
             "December 4 must rank above December 3",
             Updates.codeOf("v2026.12.4") > Updates.codeOf("v2026.12.03"),
@@ -51,7 +51,15 @@ class UpdatesTest {
     }
 
     @Test
+    fun `same-day revision tags rank above the base build`() {
+        assertEquals(2026121600, Updates.codeOf("v2026.12.16"))
+        assertEquals(2026121601, Updates.codeOf("v2026.12.16.1"))
+        assertTrue(Updates.codeOf("v2026.12.16.1") > Updates.codeOf("v2026.12.16"))
+        assertTrue(Updates.codeOf("v2026.12.16") > Updates.codeOf("v2026.12.15.9"))
+    }
+
+    @Test
     fun `plain numeric tags still parse`() {
-        assertEquals(20261204, Updates.codeOf("20261204"))
+        assertEquals(2026120400, Updates.codeOf("20261204"))
     }
 }

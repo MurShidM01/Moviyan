@@ -1,5 +1,6 @@
 package com.aliedu.app.moviyan.data.provider.moviebox
 
+import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.double
@@ -129,7 +130,7 @@ class MovieBoxApi {
                 } else {
                     Net.get(url, headers, identity.userAgent, hostTimeoutMs)
                 }
-                Log.e("MoviyanNet", "MB ${method} ${path.take(50)} -> ${response.code}")
+                if (BuildConfig.DEBUG) Log.e("MoviyanNet", "MB ${method} ${path.take(50)} -> ${response.code}")
                 if (response.code in retryCodes || !response.isSuccessful) {
                     lastError = IllegalStateException("HTTP ${response.code}")
                     hostIndex = (idx + 1) % hosts.size
@@ -156,11 +157,11 @@ class MovieBoxApi {
                 // request alive after the caller abandoned it. A per-host
                 // timeout, however, is exactly what the rotation is for.
                 if (cancel !is kotlinx.coroutines.TimeoutCancellationException) throw cancel
-                Log.e("MoviyanNet", "MB host timeout: ${cancel.message}")
+                if (BuildConfig.DEBUG) Log.e("MoviyanNet", "MB host timeout: ${cancel.message}")
                 lastError = cancel
                 hostIndex = (idx + 1) % hosts.size
             } catch (t: Throwable) {
-                Log.e("MoviyanNet", "MB host fail: ${t.message}")
+                if (BuildConfig.DEBUG) Log.e("MoviyanNet", "MB host fail: ${t.message}")
                 lastError = t
                 hostIndex = (idx + 1) % hosts.size
             }

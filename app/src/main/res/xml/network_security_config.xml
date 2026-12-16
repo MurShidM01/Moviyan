@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Everything must use HTTPS by default. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- The BDIX intranet mirrors only serve plain HTTP on the local network. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">new.circleftp.net</domain>
+        <domain includeSubdomains="false">172.16.50.7</domain>
+        <domain includeSubdomains="false">172.16.50.9</domain>
+        <domain includeSubdomains="false">172.16.50.12</domain>
+        <domain includeSubdomains="false">172.16.50.14</domain>
+    </domain-config>
+</network-security-config>

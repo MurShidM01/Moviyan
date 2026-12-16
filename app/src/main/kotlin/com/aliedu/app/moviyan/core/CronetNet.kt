@@ -1,6 +1,7 @@
 package com.aliedu.app.moviyan.core
 
 import android.content.Context
+import com.aliedu.app.moviyan.BuildConfig
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -55,7 +56,7 @@ object CronetNet {
                 .setUserAgent(Net.BROWSER_UA)
                 .build()
         }.onFailure {
-            android.util.Log.e(TAG, "Cronet init failed: ${it.message}")
+            if (BuildConfig.DEBUG) android.util.Log.e(TAG, "Cronet init failed: ${it.message}")
         }.getOrNull()
     }
 

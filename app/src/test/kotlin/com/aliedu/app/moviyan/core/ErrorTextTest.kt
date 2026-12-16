@@ -36,8 +36,8 @@ class ErrorTextTest {
 
     @Test
     fun `release tags compare like version codes`() {
-        assertEquals(20261130, Updates.codeOf("v2026.11.30"))
-        assertEquals(20261201, Updates.codeOf("2026.12.01"))
+        assertEquals(2026113000, Updates.codeOf("v2026.11.30"))
+        assertEquals(2026120100, Updates.codeOf("2026.12.01"))
         assertEquals(0, Updates.codeOf("nightly"))
     }
 }

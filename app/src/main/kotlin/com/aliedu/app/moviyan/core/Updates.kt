@@ -77,11 +77,12 @@ object Updates {
         }.getOrElse { Check.Failed }
     }
 
-    private val DATE_TAG = Regex("(\\d{4})\\D+(\\d{1,2})\\D+(\\d{1,2})")
+    private val DATE_TAG = Regex("(\\d{4})\\D+(\\d{1,2})\\D+(\\d{1,2})(?:\\.(\\d{1,2}))?")
 
     /**
-     * "vYYYY.MM.DD" → YYYYMMDD, so tags compare the same way as versionCode.
-     * Month and day are read as numbers, otherwise an unpadded tag such as
+     * "vYYYY.MM.DD" → YYYYMMDD00 and "vYYYY.MM.DD.N" → YYYYMMDDNN, matching
+     * versionCode (calendar day × 100 + same-day revision). Month, day and
+     * revision are read as numbers, otherwise an unpadded tag such as
      * "v2026.12.4" would produce a smaller code than the build it replaces.
      */
     fun codeOf(version: String): Int {
@@ -90,11 +91,13 @@ object Updates {
             val year = match.groupValues[1].toIntOrNull()
             val month = match.groupValues[2].toIntOrNull()
             val day = match.groupValues[3].toIntOrNull()
-            if (year != null && month != null && day != null && month in 1..12 && day in 1..31) {
-                return year * 10_000 + month * 100 + day
+            val revision = match.groupValues[4].toIntOrNull() ?: 0
+            if (year != null && month != null && day != null && month in 1..12 && day in 1..31 && revision in 0..99) {
+                return (year * 10_000 + month * 100 + day) * 100 + revision
             }
         }
-        return version.filter { it.isDigit() }.take(8).toIntOrNull() ?: 0
+        val digits = version.filter { it.isDigit() }
+        return if (digits.length == 8) digits.toIntOrNull()?.times(100) ?: 0 else 0
     }
 
     private fun parseAssets(element: JsonElement?): List<Asset> {
