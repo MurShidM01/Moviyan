@@ -169,18 +169,19 @@ fun HomeScreen(
                 }
             }
 
-            if (prefs.history.isNotEmpty()) {
+            val continueWatching = prefs.history.distinctBy { it.details.id.key }.take(12)
+            if (continueWatching.isNotEmpty()) {
                 item {
                     SectionHead(
                         index = "01",
                         title = "Keep watching",
-                        meta = "${prefs.history.size} in progress",
+                        meta = "${continueWatching.size} in progress",
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(prefs.history.take(12), key = { it.details.id.key }) { entry ->
+                        items(continueWatching, key = { it.details.id.key }) { entry ->
                             WideCard(
                                 title = entry.details.title,
                                 subtitle = if (entry.season > 0) "S${entry.season} · E${entry.episode}" else null,

@@ -29,7 +29,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -154,6 +156,27 @@ fun LibraryScreen(
     val localCount = (localState as? Loadable.Ready)?.value?.size ?: 0
     val visibleFavorites = prefs.favorites
     val visibleHistory = prefs.history
+    val historyItems = remember(visibleHistory) { groupHistory(visibleHistory) }
+    var openHistorySeries by remember { mutableStateOf<String?>(null) }
+    val openEpisodes = remember(visibleHistory, openHistorySeries) {
+        val key = openHistorySeries ?: return@remember emptyList()
+        visibleHistory.filter { it.details.id.key == key && (it.season > 0 || it.episode > 0 || it.details.isSeries) }
+            .distinctBy { it.season to it.episode }
+            .sortedWith(compareBy<HistoryEntry> { it.season }.thenBy { it.episode })
+    }
+    LaunchedEffect(openHistorySeries, openEpisodes.isEmpty()) {
+        if (openHistorySeries != null && openEpisodes.isEmpty()) openHistorySeries = null
+    }
+    if (openHistorySeries != null && openEpisodes.isNotEmpty()) {
+        HistorySeriesDetail(
+            title = openEpisodes.first().details.title,
+            poster = openEpisodes.first().details.poster,
+            episodes = openEpisodes,
+            onBack = { openHistorySeries = null },
+            onHistory = onHistory,
+        )
+        return
+    }
 
     PullToRefreshBox(
         isRefreshing = tab == 0 && vm.localRefreshing,
@@ -218,8 +241,9 @@ fun LibraryScreen(
                 1 -> favoritesSection(visibleFavorites, onOpen)
 
                 else -> historySection(
-                    history = visibleHistory,
+                    historyItems = historyItems,
                     onHistory = onHistory,
+                    onOpenSeries = { openHistorySeries = it },
                     onClear = { confirmClear = true },
                 )
             }
@@ -325,11 +349,12 @@ private fun LazyListScope.favoritesSection(
 }
 
 private fun LazyListScope.historySection(
-    history: List<HistoryEntry>,
+    historyItems: List<HistoryListItem>,
     onHistory: (HistoryEntry) -> Unit,
+    onOpenSeries: (String) -> Unit,
     onClear: () -> Unit,
 ) {
-    if (history.isEmpty()) {
+    if (historyItems.isEmpty()) {
         item {
             EmptyState(
                 "No history",
@@ -342,14 +367,247 @@ private fun LazyListScope.historySection(
     item {
         SectionHead(
             title = "Recently watched",
-            meta = "${history.size} titles",
+            meta = "${historyItems.size} titles",
             action = "Clear",
             onAction = onClear,
         )
     }
-    items(history, key = { it.details.id.key }) { entry ->
+    items(
+        historyItems,
+        key = { item ->
+            when (item) {
+                is HistoryListItem.Movie -> "movie:${item.entry.details.id.key}"
+                is HistoryListItem.Series -> "series:${item.key}"
+            }
+        },
+    ) { item ->
         Box(Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) {
-            HistoryRow(entry) { onHistory(entry) }
+            when (item) {
+                is HistoryListItem.Movie -> HistoryRow(item.entry, onClick = { onHistory(item.entry) })
+                is HistoryListItem.Series -> HistorySeriesCard(item) { onOpenSeries(item.key) }
+            }
+        }
+    }
+}
+
+private sealed interface HistoryListItem {
+    data class Movie(val entry: HistoryEntry) : HistoryListItem
+    data class Series(
+        val key: String,
+        val title: String,
+        val poster: String?,
+        val episodes: List<HistoryEntry>,
+    ) : HistoryListItem
+}
+
+private fun historyEpisodeLabel(entry: HistoryEntry): String =
+    if (entry.season > 0) "S${entry.season}E${entry.episode}"
+    else if (entry.episode > 0) "E${entry.episode}"
+    else entry.details.title
+
+private fun groupHistory(history: List<HistoryEntry>): List<HistoryListItem> {
+    val seen = mutableSetOf<String>()
+    val out = mutableListOf<HistoryListItem>()
+    history.forEach { entry ->
+        val series = entry.season > 0 || entry.episode > 0 || entry.details.isSeries
+        if (!series) {
+            if (seen.add("movie:${entry.details.id.key}")) out.add(HistoryListItem.Movie(entry))
+        } else {
+            val key = entry.details.id.key
+            if (seen.add("series:$key")) {
+                val episodes = history
+                    .filter { it.details.id.key == key && (it.season > 0 || it.episode > 0 || it.details.isSeries) }
+                    .distinctBy { it.season to it.episode }
+                    .sortedWith(compareBy<HistoryEntry> { it.season }.thenBy { it.episode })
+                out.add(HistoryListItem.Series(key, entry.details.title, entry.details.poster, episodes))
+            }
+        }
+    }
+    return out
+}
+
+@Composable
+private fun HistorySeriesDetail(
+    title: String,
+    poster: String?,
+    episodes: List<HistoryEntry>,
+    onBack: () -> Unit,
+    onHistory: (HistoryEntry) -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    val blocked = LocalFamilyMode.current && AdultContent.isAdult(episodes.first().details)
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 140.dp),
+    ) {
+        item {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onBack)
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.ArrowBack,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Back", style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(width = 56.dp, height = 80.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    if (!poster.isNullOrBlank()) {
+                        AsyncImage(
+                            model = poster,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (blocked) Modifier.blur(18.dp) else Modifier),
+                        )
+                        if (blocked) FamilyMask()
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Eyebrow("Watched series", color = palette.accent)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (blocked) "Hidden by Family mode" else title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${episodes.size} episodes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+        items(episodes, key = { "${it.details.id.key}:${it.season}:${it.episode}" }) { entry ->
+            Box(Modifier.padding(vertical = 5.dp)) {
+                HistoryRow(
+                    entry = entry,
+                    onClick = { onHistory(entry) },
+                    heading = historyEpisodeLabel(entry),
+                    showEpisodeInMeta = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistorySeriesCard(group: HistoryListItem.Series, onClick: () -> Unit) {
+    val palette = LocalMoviyanPalette.current
+    val shape = RoundedCornerShape(14.dp)
+    val first = group.episodes.first()
+    val blocked = LocalFamilyMode.current && AdultContent.isAdult(first.details)
+    val notice = LocalFamilyBlockedNotice.current
+    Pressable(onClick = { if (blocked) notice(group.title) else onClick() }) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .border(1.dp, MaterialTheme.colorScheme.border, shape)
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(width = 50.dp, height = 70.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                if (!group.poster.isNullOrBlank()) {
+                    AsyncImage(
+                        model = group.poster,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (blocked) Modifier.blur(18.dp) else Modifier),
+                    )
+                    if (blocked) FamilyMask()
+                } else {
+                    Icon(
+                        Icons.Rounded.Movie,
+                        null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.align(Alignment.Center).size(18.dp),
+                    )
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        "${group.episodes.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (blocked) "Hidden by Family mode" else group.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    buildString {
+                        append("${group.episodes.size} episodes")
+                        append(" · ")
+                        append(historyEpisodeLabel(group.episodes.first()))
+                        if (group.episodes.size > 1) {
+                            append(" – ")
+                            append(historyEpisodeLabel(group.episodes.last()))
+                        }
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -533,7 +791,12 @@ private fun VideoThumb(uri: String, modifier: Modifier = Modifier) {
 /* ------------------------------- history ----------------------------- */
 
 @Composable
-private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
+private fun HistoryRow(
+    entry: HistoryEntry,
+    onClick: () -> Unit,
+    heading: String? = null,
+    showEpisodeInMeta: Boolean = true,
+) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(14.dp)
     val blocked = LocalFamilyMode.current && AdultContent.isAdult(entry.details)
@@ -590,14 +853,14 @@ private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (blocked) "Hidden by Family mode" else entry.details.title,
+                    if (blocked) "Hidden by Family mode" else heading ?: entry.details.title,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (entry.season > 0) {
+                    if (showEpisodeInMeta && entry.season > 0) {
                         Text(
                             "S${entry.season} E${entry.episode}",
                             style = MaterialTheme.typography.labelMedium,

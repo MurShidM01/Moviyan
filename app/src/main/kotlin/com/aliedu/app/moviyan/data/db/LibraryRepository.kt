@@ -45,8 +45,11 @@ fun FavoriteEntity.toCatalog(): CatalogItem {
     )
 }
 
+fun historyKey(mediaKey: String, season: Int, episode: Int): String =
+    if (season > 0 || episode > 0) "$mediaKey:s${season}e${episode}" else mediaKey
+
 fun HistoryEntry.toEntity() = HistoryEntity(
-    key = details.id.key,
+    key = historyKey(details.id.key, season, episode),
     detailsJson = DbJson.encodeToString(MediaDetails.serializer(), details),
     season = season,
     episode = episode,
@@ -106,7 +109,11 @@ class LibraryRepository(private val db: MoviyanDatabase) {
     }
 
     suspend fun recordHistory(entry: HistoryEntry) {
-        db.history().upsert(entry.toEntity())
+        val entity = entry.toEntity()
+        // Older rows were keyed by the series alone; drop that legacy row once
+        // per-episode history is written so it cannot show up twice.
+        if (entity.key != entry.details.id.key) db.history().delete(entry.details.id.key)
+        db.history().upsert(entity)
         db.history().trim()
         db.resume().upsert(
             ResumeEntry(

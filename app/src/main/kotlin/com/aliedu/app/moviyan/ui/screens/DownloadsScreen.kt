@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -35,9 +37,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +91,26 @@ fun DownloadsScreen(vm: MainViewModel) {
         1 -> downloads.filter { it.isActive || it.isPaused || it.isFailed }
         2 -> downloads.filter { it.isComplete }
         else -> downloads
+    }
+    val grouped = remember(visible, downloads) { groupDownloads(visible, downloads) }
+    var openSeries by remember { mutableStateOf<String?>(null) }
+    val openEpisodes = remember(downloads, openSeries) {
+        val key = openSeries ?: return@remember emptyList()
+        downloads.filter { it.isSeriesEpisode() && it.seriesKey() == key }
+            .sortedWith(EpisodeOrder)
+    }
+    LaunchedEffect(openSeries, openEpisodes.isEmpty()) {
+        if (openSeries != null && openEpisodes.isEmpty()) openSeries = null
+    }
+    if (openSeries != null && openEpisodes.isNotEmpty()) {
+        DownloadsSeriesDetail(
+            vm = vm,
+            title = openEpisodes.first().entity.title,
+            poster = openEpisodes.first().entity.poster,
+            episodes = openEpisodes,
+            onBack = { openSeries = null },
+        )
+        return
     }
 
     LazyColumn(
@@ -188,16 +212,29 @@ fun DownloadsScreen(vm: MainViewModel) {
                 )
             }
         } else {
-            items(visible, key = { it.entity.id }) { item ->
-                DownloadRow(
-                    item = item,
-                    onPause = { vm.pauseDownload(item.entity.id) },
-                    onResume = { vm.resumeDownload(item.entity.id) },
-                    onRetry = { vm.retryDownload(item.entity.id) },
-                    onCancel = { vm.cancelDownload(item.entity.id) },
-                    onDelete = { vm.deleteDownload(item.entity.id) },
-                    onPlay = { vm.playDownloaded(item) },
-                )
+            items(
+                grouped,
+                key = { group ->
+                    when (group) {
+                        is DownloadListItem.Movie -> group.item.entity.id
+                        is DownloadListItem.Series -> "series:${group.key}"
+                    }
+                },
+            ) { group ->
+                when (group) {
+                    is DownloadListItem.Movie -> DownloadRow(
+                        item = group.item,
+                        onPause = { vm.pauseDownload(group.item.entity.id) },
+                        onResume = { vm.resumeDownload(group.item.entity.id) },
+                        onRetry = { vm.retryDownload(group.item.entity.id) },
+                        onCancel = { vm.cancelDownload(group.item.entity.id) },
+                        onDelete = { vm.deleteDownload(group.item.entity.id) },
+                        onPlay = { vm.playDownloaded(group.item) },
+                    )
+                    is DownloadListItem.Series -> DownloadSeriesRow(group) {
+                        openSeries = group.key
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -215,9 +252,12 @@ private fun DownloadRow(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onPlay: () -> Unit,
+    heading: String? = null,
+    showEpisodeInMeta: Boolean = true,
 ) {
     val palette = LocalMoviyanPalette.current
     val e = item.entity
+    val displayTitle = heading ?: e.title
     val shape = RoundedCornerShape(16.dp)
 
     Column(
@@ -265,7 +305,7 @@ private fun DownloadRow(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    e.title,
+                    displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -273,7 +313,7 @@ private fun DownloadRow(
                 Spacer(Modifier.height(3.dp))
                 Text(
                     buildList {
-                        if (e.season > 0) add("S${e.season}E${e.episode}")
+                        if (showEpisodeInMeta && e.season > 0) add("S${e.season}E${e.episode}")
                         e.quality?.takeIf { it.isNotBlank() }?.let { add(qualityLabel(it)) }
                         // A queued row has no total yet; printing "0 MB" there
                         // read like a broken download.
@@ -367,6 +407,237 @@ private fun DownloadRow(
             }
         }
     }
+}
+
+@Composable
+private fun DownloadsSeriesDetail(
+    vm: MainViewModel,
+    title: String,
+    poster: String?,
+    episodes: List<DownloadItem>,
+    onBack: () -> Unit,
+) {
+    val palette = LocalMoviyanPalette.current
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 140.dp),
+    ) {
+        item {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onBack)
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.ArrowBack,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Back", style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(width = 56.dp, height = 80.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    if (!poster.isNullOrBlank()) {
+                        AsyncImage(
+                            model = poster,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Eyebrow("Downloaded series", color = palette.accent)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${episodes.size} episodes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+        items(episodes, key = { it.entity.id }) { item ->
+            DownloadRow(
+                item = item,
+                heading = episodeLabel(item),
+                showEpisodeInMeta = false,
+                onPause = { vm.pauseDownload(item.entity.id) },
+                onResume = { vm.resumeDownload(item.entity.id) },
+                onRetry = { vm.retryDownload(item.entity.id) },
+                onCancel = { vm.cancelDownload(item.entity.id) },
+                onDelete = { vm.deleteDownload(item.entity.id) },
+                onPlay = { vm.playDownloaded(item) },
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun DownloadSeriesRow(group: DownloadListItem.Series, onClick: () -> Unit) {
+    val palette = LocalMoviyanPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    val episodes = group.episodes
+    val totalBytes = episodes.sumOf { item ->
+        item.liveTotal.takeIf { it > 0 } ?: item.entity.totalBytes
+    }
+    val ready = episodes.count { it.isComplete }
+    val busy = episodes.count { it.isActive }
+    val paused = episodes.count { it.isPaused || it.isFailed }
+    val status = buildList {
+        if (ready > 0) add("$ready ready offline")
+        if (busy > 0) add("$busy downloading")
+        if (paused > 0) add("$paused paused")
+    }.joinToString(" · ").ifBlank { "${episodes.size} episodes" }
+    Pressable(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                .border(1.dp, MaterialTheme.colorScheme.border, shape)
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(width = 56.dp, height = 80.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                if (!group.poster.isNullOrBlank()) {
+                    AsyncImage(
+                        model = group.poster,
+                        contentDescription = group.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        "${episodes.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    group.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    buildList {
+                        add("${episodes.size} episodes")
+                        if (totalBytes > 0) add(formatBytes(totalBytes))
+                    }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (ready == episodes.size) palette.accent
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                Icons.Rounded.ChevronRight,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private sealed interface DownloadListItem {
+    data class Movie(val item: DownloadItem) : DownloadListItem
+    data class Series(
+        val key: String,
+        val title: String,
+        val poster: String?,
+        val episodes: List<DownloadItem>,
+    ) : DownloadListItem
+}
+
+private val EpisodeOrder = compareBy<DownloadItem> { it.entity.season }
+    .thenBy { it.entity.episode }
+    .thenByDescending { it.entity.quality.orEmpty() }
+
+private fun DownloadItem.isSeriesEpisode(): Boolean =
+    entity.season > 0 || entity.episode > 0
+
+private fun DownloadItem.seriesKey(): String =
+    entity.mediaKey.ifBlank { "${entity.provider}:${entity.title}" }
+
+private fun episodeLabel(item: DownloadItem): String {
+    val e = item.entity
+    return if (e.season > 0) "S${e.season}E${e.episode}" else e.title
+}
+
+private fun groupDownloads(
+    items: List<DownloadItem>,
+    all: List<DownloadItem> = items,
+): List<DownloadListItem> {
+    val seenSeries = mutableSetOf<String>()
+    val out = mutableListOf<DownloadListItem>()
+    items.forEach { item ->
+        if (!item.isSeriesEpisode()) {
+            out.add(DownloadListItem.Movie(item))
+            return@forEach
+        }
+        val key = item.seriesKey()
+        if (seenSeries.add(key)) {
+            val episodes = all
+                .filter { it.isSeriesEpisode() && it.seriesKey() == key }
+                .sortedWith(EpisodeOrder)
+            out.add(
+                DownloadListItem.Series(
+                    key = key,
+                    title = item.entity.title,
+                    poster = item.entity.poster,
+                    episodes = episodes,
+                )
+            )
+        }
+    }
+    return out
 }
 
 @Composable
