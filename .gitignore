@@ -31,3 +31,6 @@ iosApp/Pods/
 iosApp/*.xcworkspace
 iosApp/module.xcodeproj/xcuserdata/
 iosApp/iosApp.xcodeproj/xcuserdata/
+
+keystore.properties
+signing.properties
