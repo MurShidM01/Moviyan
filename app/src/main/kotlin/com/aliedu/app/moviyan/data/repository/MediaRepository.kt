@@ -100,6 +100,10 @@ class MediaRepository(private val store: Store) {
             }
         }
         return kept.sortedByDescending { it.year?.toIntOrNull() ?: 0 }
+            // Title-based dedup can still leave two items with the same id.key
+            // (same provider, same ID, slightly different title). The lazy grid
+            // keys by id.key and crashes on duplicates during scrolling.
+            .distinctBy { it.id.key }
     }
 
     /** Home shelves from every enabled provider that can build one. */

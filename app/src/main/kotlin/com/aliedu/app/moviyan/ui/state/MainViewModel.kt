@@ -361,9 +361,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * shelves, search results, and recommendations so adult content never
      * reaches the UI at all — not even as a blurred card.
      */
-    private fun filterFamily(items: List<CatalogItem>): List<CatalogItem> =
-        if (prefs.value.familyMode) items.filterNot { AdultContent.isAdult(it) }
+    private fun filterFamily(items: List<CatalogItem>): List<CatalogItem> {
+        val filtered = if (prefs.value.familyMode) items.filterNot { AdultContent.isAdult(it) }
         else items
+        // Guarantee unique keys for LazyGrid: two providers or a bridged
+        // Cinemeta lookup can surface the same id.key twice, which crashes
+        // the grid with "Key was already used" during scrolling.
+        return filtered.distinctBy { it.id.key }
+    }
 
     /** Same as [filterFamily] but for home rows: also drops shelves left empty. */
     private fun filterFamilyRows(rows: List<HomeRow>): List<HomeRow> =
