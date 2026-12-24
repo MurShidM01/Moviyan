@@ -72,7 +72,7 @@ cannot be uploaded to Google Play.
 
 ## Build from source
 
-**Requirements:** JDK 17, Android SDK 36, Gradle 8.14.4 (wrapper included).
+**Requirements:** JDK 21, Android SDK 36 (Build-Tools 37.0.0), Gradle 8.14.4 (wrapper included).
 
 ```bash
 git clone https://github.com/MurShidM01/Moviyan.git

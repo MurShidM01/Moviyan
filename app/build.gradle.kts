@@ -1,6 +1,7 @@
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Properties
 import java.util.TimeZone
 
 plugins {
@@ -11,7 +12,7 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Version follows the build date: versionCode YYYYMMDD*100+revision, versionName vYYYY.MM.DD[.revision].
+// Version follows the build date: versionCode YYYYMMDD, versionName vYYYY.MM.DD.
 // The build host is often a Linux container whose clock stays on UTC, which is
 // a day behind the phone for a few hours after local midnight. Resolve the
 // device's own zone so the version always matches the calendar date the build
@@ -39,30 +40,21 @@ val buildZone: TimeZone = buildTimeZone()
 val buildStamp: String = SimpleDateFormat("yyyyMMdd", Locale.US)
     .apply { timeZone = buildZone }
     .format(Date())
-// Two releases can land on one day; the revision keeps the second build
-// installable over the first without waiting for tomorrow's date stamp.
-val buildRevision: Int = (providers.gradleProperty("moviyan.buildRevision").orNull
-    ?: System.getenv("MOVIYAN_BUILD_REVISION"))
-    ?.toIntOrNull()
-    ?.coerceIn(0, 99)
-    ?: 0
-val buildVersionCode: Int = buildStamp.toInt() * 100 + buildRevision
 val buildVersionName: String =
-    "v${buildStamp.substring(0, 4)}.${buildStamp.substring(4, 6)}.${buildStamp.substring(6, 8)}" +
-        if (buildRevision > 0) ".$buildRevision" else ""
+    "v${buildStamp.substring(0, 4)}.${buildStamp.substring(4, 6)}.${buildStamp.substring(6, 8)}"
 
-logger.lifecycle("Moviyan build $buildStamp r$buildRevision ($buildVersionName, code $buildVersionCode) in ${buildZone.id}")
+logger.lifecycle("Moviyan build $buildStamp ($buildVersionName) in ${buildZone.id}")
 
 android {
     namespace = "com.aliedu.app.moviyan"
     compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.aliedu.app.moviyan"
         minSdk = 24
         targetSdk = 36
-        versionCode = buildVersionCode
+        versionCode = buildStamp.toInt()
         versionName = buildVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -78,20 +70,27 @@ android {
     }
 
     // Release builds are signed with a dedicated private keystore. The file and
-    // passwords live outside the repository (local Gradle properties or env),
-    // never in source control.
-    val releaseKeystore = file(
-        providers.gradleProperty("moviyan.release.storeFile").orNull
-            ?: System.getenv("MOVIYAN_STORE_FILE")
-            ?: "${System.getProperty("user.home")}/.android/moviyan-release.keystore"
-    )
+    // passwords live outside the repository (signing.properties, local Gradle
+    // properties, or env), never in source control.
+    val signingProps = Properties().apply {
+        val propsFile = rootProject.file("signing.properties")
+        if (propsFile.isFile) propsFile.inputStream().use { load(it) }
+    }
+    val releaseStorePath = providers.gradleProperty("moviyan.release.storeFile").orNull
+        ?: System.getenv("MOVIYAN_STORE_FILE")
+        ?: signingProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+        ?: "${System.getProperty("user.home")}/.android/moviyan-release.keystore"
+    val releaseKeystore = rootProject.file(releaseStorePath)
     val releaseStorePassword = providers.gradleProperty("moviyan.release.storePassword").orNull
         ?: System.getenv("MOVIYAN_STORE_PASSWORD")
+        ?: signingProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
     val releaseKeyAlias = providers.gradleProperty("moviyan.release.keyAlias").orNull
         ?: System.getenv("MOVIYAN_KEY_ALIAS")
+        ?: signingProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
         ?: "moviyan"
     val releaseKeyPassword = providers.gradleProperty("moviyan.release.keyPassword").orNull
         ?: System.getenv("MOVIYAN_KEY_PASSWORD")
+        ?: signingProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
         ?: releaseStorePassword
     signingConfigs {
         if (releaseKeystore.exists() && !releaseStorePassword.isNullOrBlank()) {
@@ -128,11 +127,11 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
     kotlinOptions {
-        jvmTarget = "17"
+        jvmTarget = "21"
     }
     buildFeatures {
         compose = true

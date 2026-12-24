@@ -34,3 +34,6 @@ iosApp/iosApp.xcodeproj/xcuserdata/
 
 keystore.properties
 signing.properties
+
+# Local screenshots
+Screenshot_*.png
