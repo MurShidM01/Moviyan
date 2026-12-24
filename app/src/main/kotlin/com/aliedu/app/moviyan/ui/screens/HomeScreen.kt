@@ -114,11 +114,21 @@ fun HomeScreen(
     val palette = LocalMoviyanPalette.current
     val state = vm.home
     val rows = (state as? Loadable.Ready)?.value.orEmpty()
-    // The same film is carried by several providers, so the hero carousel
-    // must not show it twice just because the ids differ.
-    val featured = rows.flatMap { it.items }
+    // The hero carousel highlights the newest arrivals: the "New Releases"
+    // shelf (and any shelf whose title says the same thing) is the source, so
+    // the sliding cards always show recent movies instead of a flat mix.
+    val featured = rows
+        .filter { it.title.equals("New Releases", ignoreCase = true) }
+        .flatMap { it.items }
         .distinctBy { "${it.type}:${it.title.trim().lowercase()}:${it.year.orEmpty()}" }
         .take(7)
+        // Fall back to the old behaviour when no "New Releases" shelf is present,
+        // so the carousel never disappears if the provider layout changes.
+        .ifEmpty {
+            rows.flatMap { it.items }
+                .distinctBy { "${it.type}:${it.title.trim().lowercase()}:${it.year.orEmpty()}" }
+                .take(7)
+        }
     Box(
         Modifier
             .fillMaxSize()
@@ -188,6 +198,7 @@ fun HomeScreen(
                                 poster = entry.details.poster,
                                 progress = entry.progress,
                                 onClick = { onHistory(entry) },
+                                details = entry.details,
                             )
                         }
                     }
@@ -591,7 +602,7 @@ private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
                 AccentDot(5.dp, palette.accent)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "FEATURED",
+                    "NEW RELEASE",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                 )
