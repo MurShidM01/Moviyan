@@ -28,8 +28,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CloudOff
@@ -66,6 +68,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.data.model.CatalogItem
@@ -85,6 +89,10 @@ val LocalFamilyBlockedNotice = staticCompositionLocalOf<(String) -> Unit> { {} }
 @Composable
 internal fun familyBlocked(title: String?): Boolean =
     LocalFamilyMode.current && AdultContent.isAdult(title)
+
+@Composable
+internal fun familyBlocked(item: CatalogItem): Boolean =
+    LocalFamilyMode.current && AdultContent.isAdult(item)
 
 /* ------------------------------------------------------------------ */
 /*  Interaction                                                        */
@@ -215,7 +223,7 @@ fun PosterCard(
     compact: Boolean = false,
 ) {
     val shape = MaterialTheme.shapes.medium
-    val blocked = familyBlocked(item.title)
+    val blocked = familyBlocked(item)
     val notice = LocalFamilyBlockedNotice.current
     Column(modifier = if (fillWidth) modifier.fillMaxWidth() else modifier.width(width)) {
         Pressable(onClick = { if (blocked) notice(item.title) else onClick() }) {
@@ -355,9 +363,12 @@ fun WideCard(
     modifier: Modifier = Modifier,
     width: Dp = 214.dp,
     height: Dp = 120.dp,
+    details: com.aliedu.app.moviyan.data.model.MediaDetails? = null,
 ) {
     val shape = MaterialTheme.shapes.large
-    val blocked = familyBlocked(title)
+    val familyMode = LocalFamilyMode.current
+    val isAdultContent = if (details != null) AdultContent.isAdult(details) else AdultContent.isAdult(title)
+    val blocked = familyMode && isAdultContent
     val notice = LocalFamilyBlockedNotice.current
     Pressable(
         onClick = { if (blocked) notice(title) else onClick() },
@@ -875,53 +886,165 @@ fun Segmented(
     }
 }
 
-/** Covers blocked artwork with a scrim and a lock, so nothing readable survives. */
+/** Covers blocked artwork with a scrim, lock and a readable Family mode label. */
 @Composable
 fun FamilyMask() {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f)),
+            .background(Color.Black.copy(alpha = 0.58f)),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.height(4.dp))
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             Text(
-                "Family mode",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.92f),
+                "FAMILY MODE",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 0.8.sp,
+                ),
+                color = Color.White,
             )
         }
     }
 }
 
-/** The one message a blocked tap gets: no code, no provider name, no drama. */
+/**
+ * Professional blocked-content modal, styled to match UpdateDialog: icon
+ * header, a clear explanation, and two actions — dismiss or jump straight
+ * to Settings to turn Family mode off.
+ */
 @Composable
-fun FamilyModeDialog(title: String, onDismiss: () -> Unit) {
-    AlertDialog(
+fun FamilyModeDialog(title: String, onDismiss: () -> Unit, onOpenSettings: (() -> Unit)? = null) {
+    val palette = LocalMoviyanPalette.current
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("Family mode is on") },
-        text = {
-            Text(
-                "\u201C$title\u201D is hidden while Family mode is on. " +
-                    "You can turn it off in Settings.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("OK", color = LocalMoviyanPalette.current.accent)
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 26.dp),
+        ) {
+            Column(
+                Modifier
+                    .padding(24.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accent.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(
+                            "FAMILY MODE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "Content blocked",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Text(
+                    if (title.isNotBlank()) {
+                        "\u201C$title\u201D is hidden while Family mode is on. " +
+                            "This keeps adult content away from younger viewers."
+                    } else {
+                        "This title is hidden while Family mode is on. " +
+                            "This keeps adult content away from younger viewers."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Spacer(Modifier.height(20.dp))
+
+                // Dismiss — always available.
+                Surface(
+                    shape = CircleShape,
+                    color = palette.accent,
+                    contentColor = palette.onAccent,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Pressable(onClick = onDismiss) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 13.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Got it",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.onAccent,
+                            )
+                        }
+                    }
+                }
+
+                // Settings shortcut — only when the caller can actually navigate.
+                if (onOpenSettings != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Pressable(onClick = {
+                        onDismiss()
+                        onOpenSettings()
+                    }) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Turn off in Settings",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
-        },
-    )
+        }
+    }
 }
 
 /**

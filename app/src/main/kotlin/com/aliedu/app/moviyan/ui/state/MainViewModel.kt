@@ -47,10 +47,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -122,6 +124,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** "For You" titles shown below the detail page. */
     var recommendations by mutableStateOf<Loadable<List<CatalogItem>>>(Loadable.Idle)
         private set
+
+    /**
+     * When Family mode blocks a title that already started loading (e.g. the
+     * card-level filter missed an adult description), this holds the title so
+     * the UI can show the family-mode dialog and pop back instead of leaving
+     * the viewer on an error screen.
+     */
+    private val _familyBlockTitle = MutableStateFlow<String?>(null)
+    val familyBlockTitle: StateFlow<String?> = _familyBlockTitle.asStateFlow()
+
+    /** Clears a pending family-block dialog. */
+    fun clearFamilyBlock() { _familyBlockTitle.value = null }
     var releases by mutableStateOf<Loadable<ReleaseBundle>>(Loadable.Idle)
         private set
     var selectedSeason by mutableIntStateOf(1)
@@ -257,7 +271,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     Loadable.Failed(ErrorText.EMPTY)
                 } else {
                     homePage = 1
-                    Loadable.Ready(rows)
+                    Loadable.Ready(filterFamilyRows(rows))
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -302,7 +316,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     row.items.forEach { seen.add(it.id.key) }
                 }
                 homeMore.forEach { seen.add(it.id.key) }
-                val fresh = rows.flatMap { it.items }.filter { seen.add(it.id.key) }
+                val fresh = filterFamily(rows.flatMap { it.items }.filter { seen.add(it.id.key) })
                 if (fresh.isEmpty()) {
                     // Every provider answered with titles already on screen.
                     homeEndReached = true
@@ -342,6 +356,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun blocked(d: MediaDetails): Boolean =
         prefs.value.familyMode && AdultContent.isAdult(d)
 
+    /**
+     * Removes adult titles from a list when Family mode is on. Used by home
+     * shelves, search results, and recommendations so adult content never
+     * reaches the UI at all — not even as a blurred card.
+     */
+    private fun filterFamily(items: List<CatalogItem>): List<CatalogItem> =
+        if (prefs.value.familyMode) items.filterNot { AdultContent.isAdult(it) }
+        else items
+
+    /** Same as [filterFamily] but for home rows: also drops shelves left empty. */
+    private fun filterFamilyRows(rows: List<HomeRow>): List<HomeRow> =
+        if (prefs.value.familyMode) {
+            rows.mapNotNull { row ->
+                val filtered = row.items.filterNot { AdultContent.isAdult(it) }
+                if (filtered.isEmpty()) null else HomeRow(row.title, filtered)
+            }
+        } else rows
+
     fun setFamilyMode(enabled: Boolean) = viewModelScope.launch {
         store.setFamilyMode(enabled)
         if (!enabled) return@launch
@@ -364,14 +396,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             search = Loadable.Loading
             val bundle = repo.search(query.trim(), searchProviders)
             currentCoroutineContext().ensureActive()
-            search = if (bundle.items.isEmpty()) {
+            val items = filterFamily(bundle.items)
+            search = if (items.isEmpty()) {
                 // When every provider fails we say why in plain words; a real
                 // "no matches" keeps the query in the message.
                 val failure = bundle.failures.firstOrNull()
                 Loadable.Failed(
                     if (failure != null) ErrorText.of(failure.message) else "No results for \"$query\""
                 )
-            } else Loadable.Ready(bundle)
+            } else Loadable.Ready(bundle.copy(items = items))
         }
     }
 
@@ -421,6 +454,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     currentCoroutineContext().ensureActive()
                     if (blocked(d)) {
                         details = Loadable.Failed(FAMILY_BLOCKED)
+                        _familyBlockTitle.value = d.title
                         return@onSuccess
                     }
                     details = Loadable.Ready(d)
@@ -456,8 +490,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         recommendationsJob?.cancel()
         recommendations = Loadable.Loading
         recommendationsJob = viewModelScope.launch {
-            val items = runCatchingCancellable { repo.recommendations(d) }
-                .getOrDefault(emptyList())
+            val items = filterFamily(
+                runCatchingCancellable { repo.recommendations(d) }.getOrDefault(emptyList())
+            )
             currentCoroutineContext().ensureActive()
             // A newer detail page may have opened while this one was loading.
             if ((details as? Loadable.Ready)?.value?.id?.key != d.id.key) return@launch

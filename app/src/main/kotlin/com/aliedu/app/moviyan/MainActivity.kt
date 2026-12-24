@@ -119,11 +119,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MainViewModel = viewModel()
             val prefs by vm.prefs.collectAsStateWithLifecycle()
-            var blockedTitle by remember { mutableStateOf<String?>(null) }
             MoviyanTheme(theme = prefs.theme) {
                 CompositionLocalProvider(
                     LocalFamilyMode provides prefs.familyMode,
-                    LocalFamilyBlockedNotice provides { blockedTitle = it },
                 ) {
                     LaunchedEffect(Unit) { vm.checkForUpdates(force = true) }
                     var splashDone by remember { mutableStateOf(false) }
@@ -143,16 +141,16 @@ class MainActivity : ComponentActivity() {
                             onUpdate = { vm.startUpdateDownload() },
                             onInstall = { vm.installUpdate() },
                             onOpenRelease = {
+                                val parsed = Uri.parse(update.url)
+                                val host = parsed.host?.lowercase().orEmpty()
+                                val trusted = parsed.scheme.equals("https", true) &&
+                                    (host == "github.com" || host.endsWith(".github.com"))
+                                val safeUri = if (trusted) parsed else Uri.parse(BuildConfig.GITHUB_RELEASES)
                                 runCatching {
-                                    startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(update.url))
-                                    )
+                                    startActivity(Intent(Intent.ACTION_VIEW, safeUri))
                                 }
                             },
                         )
-                    }
-                    blockedTitle?.let { title ->
-                        FamilyModeDialog(title) { blockedTitle = null }
                     }
                 }
             }
@@ -222,6 +220,21 @@ private fun MoviyanRoot(vm: MainViewModel) {
         }
     }
 
+    var blockedTitle by remember { mutableStateOf<String?>(null) }
+    val familyBlock by vm.familyBlockTitle.collectAsStateWithLifecycle()
+
+    // Synchronize the card-triggered block and the ViewModel-triggered block
+    // into one dialog. The VM signal also pops the user back from Details.
+    val activeBlock = blockedTitle ?: familyBlock
+    LaunchedEffect(familyBlock) {
+        if (familyBlock != null && route?.startsWith("details/") == true) {
+            nav.popBackStack()
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalFamilyBlockedNotice provides { blockedTitle = it },
+    ) {
     Box(
         Modifier
             .fillMaxSize()
@@ -361,6 +374,26 @@ private fun MoviyanRoot(vm: MainViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+
+        activeBlock?.let { title ->
+            FamilyModeDialog(
+                title = title,
+                onDismiss = {
+                    blockedTitle = null
+                    vm.clearFamilyBlock()
+                },
+                onOpenSettings = {
+                    blockedTitle = null
+                    vm.clearFamilyBlock()
+                    nav.navigate("settings") {
+                        popUpTo("home") { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+            )
+        }
+    }
     }
 }
 

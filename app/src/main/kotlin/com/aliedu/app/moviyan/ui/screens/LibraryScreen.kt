@@ -154,8 +154,12 @@ fun LibraryScreen(
 
     val localState = vm.localVideos
     val localCount = (localState as? Loadable.Ready)?.value?.size ?: 0
-    val visibleFavorites = prefs.favorites
-    val visibleHistory = prefs.history
+    val visibleFavorites = if (prefs.familyMode) {
+        prefs.favorites.filterNot { AdultContent.isAdult(it) }
+    } else prefs.favorites
+    val visibleHistory = if (prefs.familyMode) {
+        prefs.history.filterNot { AdultContent.isAdult(it.details) }
+    } else prefs.history
     val historyItems = remember(visibleHistory) { groupHistory(visibleHistory) }
     var openHistorySeries by remember { mutableStateOf<String?>(null) }
     val openEpisodes = remember(visibleHistory, openHistorySeries) {
