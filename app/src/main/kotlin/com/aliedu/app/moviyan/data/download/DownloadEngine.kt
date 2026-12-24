@@ -169,7 +169,7 @@ class DownloadEngine(
 
         val ext = extensionOf(source)
         val name = relativePathFor(details, release, ext)
-        val file = File(storageDir(), name)
+        val file = confinedFile(storageDir(), name)
         file.parentFile?.mkdirs()
         val now = System.currentTimeMillis()
 
@@ -236,8 +236,7 @@ class DownloadEngine(
         jobs.remove(id)?.cancel()
         scope.launch(Dispatchers.IO) {
             val row = dao.get(id)
-            val file = row?.filePath?.let(::File)
-                ?: row?.let { File(storageDir(), it.fileName) }
+            val file = row?.let { resolveRowFile(it) }
             file?.let {
                 it.delete()
                 File("${it.path}.part").delete()
@@ -256,7 +255,7 @@ class DownloadEngine(
      */
     suspend fun verifyFiles() = withContext(Dispatchers.IO) {
         dao.completed().forEach { row ->
-            val file = row.filePath?.let(::File) ?: File(storageDir(), row.fileName)
+            val file = resolveRowFile(row) ?: return@forEach
             if (!file.exists()) {
                 File(file.absolutePath + ".part").delete()
                 dao.delete(row.id)
@@ -298,7 +297,7 @@ class DownloadEngine(
     }
 
     private suspend fun runDownload(row: DownloadEntity) = coroutineScope {
-        val target = File(row.filePath ?: File(storageDir(), row.fileName).absolutePath)
+        val target = resolveRowFile(row) ?: throw IOException("Invalid download destination")
         target.parentFile?.mkdirs()
         val part = File(target.absolutePath + ".part")
 
@@ -469,10 +468,29 @@ class DownloadEngine(
         }
     }
 
+    private fun confinedFile(root: File, relativePath: String): File {
+        val candidate = File(root, relativePath)
+        val rootPrefix = root.canonicalPath + File.separator
+        if (!candidate.canonicalPath.startsWith(rootPrefix)) {
+            throw IOException("Invalid download destination")
+        }
+        return candidate
+    }
+
+    private fun resolveRowFile(row: DownloadEntity): File? {
+        val root = storageDir()
+        val rootPrefix = root.canonicalPath + File.separator
+        val candidate = row.filePath?.let(::File) ?: File(root, row.fileName)
+        return candidate.takeIf {
+            runCatching { it.canonicalPath.startsWith(rootPrefix) }.getOrDefault(false)
+        }
+    }
+
     private fun safeName(raw: String): String = raw
         .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .replace("..", "_")
         .replace(Regex("\\s+"), " ")
-        .trim()
+        .trim(' ', '.')
         .take(90)
         .ifBlank { "video" }
 

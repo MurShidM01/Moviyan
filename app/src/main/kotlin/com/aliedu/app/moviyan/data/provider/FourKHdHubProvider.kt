@@ -18,6 +18,7 @@ import com.aliedu.app.moviyan.data.model.Season
 import com.aliedu.app.moviyan.data.model.SourceMirror
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -326,11 +327,21 @@ class FourKHdHubProvider : Provider {
     }
 
     private fun validateUrl(raw: String): String? {
-        val url = raw.trim()
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return null
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return null
+        if (parsed.scheme != "https" && parsed.scheme != "http") return null
+        val host = parsed.host.lowercase().trim('[', ']')
+        if (host == "localhost" || host == "::1" || host == "0.0.0.0" || host.endsWith(".local")) return null
+        val parts = host.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size == 4) {
+            val (a, b) = parts[0] to parts[1]
+            if (a == 10 || a == 127 || a == 0) return null
+            if (a == 169 && b == 254) return null
+            if (a == 192 && b == 168) return null
+            if (a == 172 && b in 16..31) return null
+        }
+        val url = parsed.toString()
         val lower = url.lowercase()
         if (lower.contains(".zip") || lower.contains(".rar") || lower.contains("login.php")) return null
-        if (lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("192.168.")) return null
         if (lower.contains("hubcloud.") && !lower.contains("/download/")) return null
         return url
     }

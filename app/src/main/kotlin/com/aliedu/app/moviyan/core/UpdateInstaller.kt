@@ -48,29 +48,50 @@ object UpdateInstaller {
         }
         target.delete()
 
-        checkDownloadUrl(asset.url)
+        var currentUrl = asset.url
+        checkDownloadUrl(currentUrl)
 
         val partial = File(target.path + ".part")
         partial.delete()
 
-        val request = Request.Builder()
-            .url(asset.url)
-            .header("Accept", "application/octet-stream")
-            .header("User-Agent", "Moviyan/${BuildConfig.VERSION_NAME}")
-            .build()
-
         var received = 0L
         var total = asset.size
         // A release APK can take longer than the API client's call timeout, so
-        // downloads get their own client with no whole-call deadline.
+        // downloads get their own client with no whole-call deadline. Disable
+        // automatic redirects so every hop is validated before we connect.
         val client = Net.client.newBuilder()
             .callTimeout(0, TimeUnit.MILLISECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
-        client.newCall(request).execute().use { response ->
-            checkDownloadUrl(response.request.url.toString())
-            if (!response.isSuccessful) error("Download failed (${response.code})")
-            val body = response.body ?: error("Empty download")
+        var response: okhttp3.Response? = null
+        var hops = 0
+        while (true) {
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("Accept", "application/octet-stream")
+                .header("User-Agent", "Moviyan/${BuildConfig.VERSION_NAME}")
+                .build()
+            val candidate = client.newCall(request).execute()
+            if (candidate.code in 300..399) {
+                val location = candidate.header("Location")
+                candidate.close()
+                if (location.isNullOrBlank()) error("Update redirect was empty")
+                if (++hops > MAX_REDIRECTS) error("Too many update redirects")
+                val nextUrl = currentUrl.toHttpUrlOrNull()?.resolve(location)?.toString()
+                    ?: error("Update redirect is not valid")
+                checkDownloadUrl(nextUrl)
+                currentUrl = nextUrl
+                continue
+            }
+            response = candidate
+            break
+        }
+        response.use { resp ->
+            checkDownloadUrl(resp.request.url.toString())
+            if (!resp.isSuccessful) error("Download failed (${resp.code})")
+            val body = resp.body ?: error("Empty download")
             if (body.contentLength() > 0) total = body.contentLength()
             body.byteStream().use { input ->
                 partial.outputStream().use { output ->
@@ -231,10 +252,19 @@ object UpdateInstaller {
 
     private fun fileFor(context: Context, version: String, assetName: String): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val safe = assetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val tag = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return File(dir, "$tag-$safe")
+        val safe = assetName.replace(Regex("[^A-Za-z0-9._-]"), "_").replace("..", "_").trimStart('.')
+            .ifBlank { "update.apk" }
+        val tag = version.replace(Regex("[^A-Za-z0-9._-]"), "_").replace("..", "_").trimStart('.')
+            .ifBlank { "latest" }
+        val file = File(dir, "$tag-$safe")
+        val rootPrefix = dir.canonicalPath + File.separator
+        if (!file.canonicalPath.startsWith(rootPrefix)) {
+            error("Update path is not valid")
+        }
+        return file
     }
+
+    private const val MAX_REDIRECTS = 5
 
     private val ALLOWED_HOSTS = setOf(
         "github.com",

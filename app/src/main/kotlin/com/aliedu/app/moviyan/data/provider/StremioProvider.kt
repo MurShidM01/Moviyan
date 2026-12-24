@@ -21,6 +21,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLEncoder
 
 /**
@@ -33,10 +34,11 @@ class StremioProvider : Provider {
     private fun baseUrl(manifestUrl: String): String {
         var url = manifestUrl.trim()
         if (url.startsWith("stremio://")) url = "https://" + url.removePrefix("stremio://")
-        if (!url.startsWith("http")) url = "https://$url"
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) url = "https://$url"
         url = url.substringBefore('?').substringBefore('#')
         if (!url.endsWith("/manifest.json")) url = url.trimEnd('/') + "/manifest.json"
-        return url.removeSuffix("/manifest.json")
+        val parsed = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: error("Invalid add-on URL")
+        return parsed.toString().removeSuffix("/manifest.json")
     }
 
     private fun addons() = AddonRegistry.addons.filter { it.enabled }
@@ -182,7 +184,10 @@ class StremioProvider : Provider {
         episode: Int,
         isSeries: Boolean,
     ): Release? {
-        val url = stream.str("url")?.trim()?.takeIf { it.startsWith("http") } ?: return null
+        val url = stream.str("url")?.trim()?.toHttpUrlOrNull()
+            ?.takeIf { it.scheme == "https" || it.scheme == "http" }
+            ?.toString()
+            ?: return null
         val name = stream.str("name").orEmpty()
         val title = stream.str("title").orEmpty()
         val description = stream.str("description").orEmpty()

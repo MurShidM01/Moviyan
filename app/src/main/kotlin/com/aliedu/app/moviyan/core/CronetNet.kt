@@ -5,6 +5,7 @@ import com.aliedu.app.moviyan.BuildConfig
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.chromium.net.CronetEngine
 import org.chromium.net.CronetException
 import org.chromium.net.UrlRequest
@@ -60,6 +61,15 @@ object CronetNet {
         }.getOrNull()
     }
 
+    private const val MAX_FETCH_BYTES = 16 * 1024 * 1024
+    private const val MAX_REDIRECTS = 10
+
+    private fun isAllowedRedirect(url: String, redirectCount: Int): Boolean {
+        if (redirectCount > MAX_REDIRECTS) return false
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.scheme == "https" || parsed.scheme == "http"
+    }
+
     suspend fun fetch(
         url: String,
         method: String = "GET",
@@ -77,12 +87,21 @@ object CronetNet {
             val buffer = ByteBuffer.allocateDirect(64 * 1024)
 
             val callback = object : UrlRequest.Callback() {
+                private var redirects = 0
+
                 override fun onRedirectReceived(
                     request: UrlRequest,
                     info: UrlResponseInfo,
                     newLocationUrl: String,
                 ) {
-                    request.followRedirect()
+                    if (isAllowedRedirect(newLocationUrl, ++redirects)) {
+                        request.followRedirect()
+                    } else {
+                        if (completed.compareAndSet(false, true)) {
+                            cont.resumeWithException(IOException("Blocked unsafe redirect"))
+                        }
+                        request.cancel()
+                    }
                 }
 
                 override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
@@ -99,7 +118,15 @@ object CronetNet {
                     byteBuffer: ByteBuffer,
                 ) {
                     byteBuffer.flip()
-                    val chunk = ByteArray(byteBuffer.remaining())
+                    val remaining = byteBuffer.remaining()
+                    if (output.size() + remaining > MAX_FETCH_BYTES) {
+                        if (completed.compareAndSet(false, true)) {
+                            cont.resumeWithException(IOException("Response exceeded size limit"))
+                        }
+                        request.cancel()
+                        return
+                    }
+                    val chunk = ByteArray(remaining)
                     byteBuffer.get(chunk)
                     output.write(chunk)
                     byteBuffer.clear()
@@ -189,12 +216,21 @@ object CronetNet {
             }
 
             val callback = object : UrlRequest.Callback() {
+                private var redirects = 0
+
                 override fun onRedirectReceived(
                     request: UrlRequest,
                     info: UrlResponseInfo,
                     newLocationUrl: String,
                 ) {
-                    request.followRedirect()
+                    if (isAllowedRedirect(newLocationUrl, ++redirects)) {
+                        request.followRedirect()
+                    } else {
+                        if (settled.compareAndSet(false, true)) {
+                            cont.resumeWithException(IOException("Blocked unsafe redirect"))
+                        }
+                        request.cancel()
+                    }
                 }
 
                 override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
@@ -286,12 +322,19 @@ object CronetNet {
         }
 
         val callback = object : UrlRequest.Callback() {
+            private var redirects = 0
+
             override fun onRedirectReceived(
                 req: UrlRequest,
                 info: UrlResponseInfo,
                 newLocationUrl: String,
             ) {
-                req.followRedirect()
+                if (isAllowedRedirect(newLocationUrl, ++redirects)) {
+                    req.followRedirect()
+                } else {
+                    fail(IOException("Blocked unsafe redirect"))
+                    req.cancel()
+                }
             }
 
             override fun onResponseStarted(req: UrlRequest, info: UrlResponseInfo) {

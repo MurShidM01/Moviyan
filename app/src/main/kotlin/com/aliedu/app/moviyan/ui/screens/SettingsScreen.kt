@@ -67,6 +67,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliedu.app.moviyan.R
 import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.core.Net
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
@@ -607,9 +608,11 @@ private fun AboutRow(
 }
 
 private fun openUrl(context: Context, url: String) {
+    val parsed = url.trim().toHttpUrlOrNull() ?: return
+    if (!parsed.isHttps) return
     runCatching {
         context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            Intent(Intent.ACTION_VIEW, Uri.parse(parsed.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
 }
@@ -658,6 +661,10 @@ private suspend fun fetchAddon(raw: String): AddonConfig {
     if (!url.startsWith("http")) url = "https://$url"
     url = url.substringBefore('?').substringBefore('#')
     if (!url.endsWith("/manifest.json")) url = url.trimEnd('/') + "/manifest.json"
+    val parsed = url.toHttpUrlOrNull() ?: error("Invalid add-on URL")
+    if (!parsed.isHttps) error("Add-on URL must use HTTPS")
+    if (isLocalOrPrivateHost(parsed.host)) error("Local or private add-on hosts are blocked")
+    url = parsed.toString()
 
     val payload = Net.json.parseToJsonElement(Net.getText(url))
     val obj = payload as? JsonObject ?: error("Manifest is not a JSON object")
@@ -675,6 +682,20 @@ private suspend fun fetchAddon(raw: String): AddonConfig {
         providesMeta = has("meta"),
         providesCatalog = has("catalog") || catalogs.isNotEmpty(),
     )
+}
+
+private fun isLocalOrPrivateHost(rawHost: String): Boolean {
+    val host = rawHost.lowercase().trim('[', ']')
+    if (host == "localhost" || host == "::1" || host == "0.0.0.0" || host.endsWith(".local")) return true
+    val parts = host.split('.').mapNotNull { it.toIntOrNull() }
+    if (parts.size == 4) {
+        val (a, b) = parts[0] to parts[1]
+        if (a == 10 || a == 127 || a == 0) return true
+        if (a == 169 && b == 254) return true
+        if (a == 192 && b == 168) return true
+        if (a == 172 && b in 16..31) return true
+    }
+    return false
 }
 
 @Composable
