@@ -32,7 +32,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import android.util.Base64
 import android.util.Log
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 class MovieBoxApi {
     private val hosts = listOf(
@@ -55,6 +57,7 @@ class MovieBoxApi {
     @Volatile private var token: String? = null
     @Volatile private var tokenExpiry: Long = 0
     @Volatile private var hostIndex = 0
+    @Volatile private var serverTimeOffset: Long = 0  // server ms − local ms
     private val tokenLock = Mutex()
 
     val userAgent: String get() = identity.userAgent
@@ -97,6 +100,31 @@ class MovieBoxApi {
     private fun fresh(jwt: String): Boolean =
         tokenExpiry == 0L || System.currentTimeMillis() / 1000 + 60 < tokenExpiry
 
+    /** Local clock adjusted to match the server's view of time, in milliseconds. */
+    private fun serverNow(): Long = System.currentTimeMillis() + serverTimeOffset
+
+    /**
+     * Parses the HTTP `Date` header and stores the offset between the server's
+     * clock and the device's clock. The signature timestamp must match the
+     * server's time or the API rejects it with code 407 "Signature invalid".
+     */
+    private fun syncServerTime(headers: Map<String, String>) {
+        val dateStr = headers.entries
+            .firstOrNull { it.key.equals("date", true) }
+            ?.value
+            ?: return
+        runCatching {
+            val serverMs = HTTP_DATE_FORMAT.parse(dateStr)?.time ?: return
+            val localMs = System.currentTimeMillis()
+            val newOffset = serverMs - localMs
+            // Ignore tiny drift (< 2s) to avoid thrashing on every response.
+            if (kotlin.math.abs(newOffset) > 2000) {
+                serverTimeOffset = newOffset
+                if (BuildConfig.DEBUG) Log.e("MoviyanNet", "MB clock skew corrected: ${newOffset / 1000}s")
+            }
+        }
+    }
+
     private suspend fun request(method: String, path: String, body: String?): JsonElement {
         var auth = ensureToken()
         var result = runCatchingCancellable { requestHosts(method, path, body, auth) }
@@ -119,11 +147,13 @@ class MovieBoxApi {
         val start = hostIndex
         val deadline = System.currentTimeMillis() + hostBudgetMs
         var lastError: Throwable? = null
+        var signatureRetried = false
         for (i in hosts.indices) {
             if (i > 0 && System.currentTimeMillis() >= deadline) break
             val idx = (start + i) % hosts.size
             val url = hosts[idx] + path
-            val headers = MovieBoxCrypto.headers(method, url, body, auth, identity)
+            val ts = serverNow()
+            val headers = MovieBoxCrypto.headers(method, url, body, auth, identity, ts)
             try {
                 val response = if (method == "POST") {
                     Net.postJson(url, body ?: "{}", headers, identity.userAgent, hostTimeoutMs)
@@ -131,6 +161,9 @@ class MovieBoxApi {
                     Net.get(url, headers, identity.userAgent, hostTimeoutMs)
                 }
                 if (BuildConfig.DEBUG) Log.e("MoviyanNet", "MB ${method} ${path.take(50)} -> ${response.code}")
+                // Sync the server clock from every response so the next
+                // request's signature uses the right timestamp.
+                syncServerTime(response.headers)
                 if (response.code in retryCodes || !response.isSuccessful) {
                     lastError = IllegalStateException("HTTP ${response.code}")
                     hostIndex = (idx + 1) % hosts.size
@@ -146,6 +179,36 @@ class MovieBoxApi {
                 // used to look like an empty catalogue instead of an error.
                 val code = parsed.int("code")
                 if (code != null && code != 0) {
+                    // Code 407 means "Signature invalid" — the server's clock
+                    // disagrees with ours. We already synced the time above;
+                    // retry once on the same host with the corrected timestamp
+                    // before rotating to the next one.
+                    if (code == 407 && !signatureRetried && serverTimeOffset != 0L) {
+                        signatureRetried = true
+                        // Rebuild headers with the freshly-synced time and retry
+                        // the same host without advancing the index.
+                        val retryTs = serverNow()
+                        val retryHeaders = MovieBoxCrypto.headers(method, url, body, auth, identity, retryTs)
+                        val retryResponse = if (method == "POST") {
+                            Net.postJson(url, body ?: "{}", retryHeaders, identity.userAgent, hostTimeoutMs)
+                        } else {
+                            Net.get(url, retryHeaders, identity.userAgent, hostTimeoutMs)
+                        }
+                        if (BuildConfig.DEBUG) Log.e("MoviyanNet", "MB retry ${method} ${path.take(50)} -> ${retryResponse.code}")
+                        if (retryResponse.isSuccessful) {
+                            val retryParsed = Net.json.parseToJsonElement(retryResponse.body)
+                            val retryData = retryParsed.obj("data")
+                            if (retryData != null) {
+                                hostIndex = idx
+                                return retryData
+                            }
+                            val retryCode = retryParsed.int("code")
+                            if (retryCode == null || retryCode == 0) {
+                                hostIndex = idx
+                                return retryParsed
+                            }
+                        }
+                    }
                     lastError = IllegalStateException(parsed.str("message") ?: "MovieBox error $code")
                     hostIndex = (idx + 1) % hosts.size
                     continue
@@ -619,6 +682,12 @@ class MovieBoxApi {
 
         val LOW_RESOLUTION = Regex("/low/(\\d{3,4})p/", RegexOption.IGNORE_CASE)
         val DASH_RESOLUTION = Regex("/dash/.*?_(\\d{3,4})_", RegexOption.IGNORE_CASE)
+
+        // RFC 1123 date format used by HTTP Date headers.
+        val HTTP_DATE_FORMAT by lazy {
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                .apply { timeZone = TimeZone.getTimeZone("GMT") }
+        }
     }
 
     private fun isPlaceholder(url: String): Boolean {
