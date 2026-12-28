@@ -10,6 +10,8 @@ import com.aliedu.app.moviyan.data.model.MediaType
 import com.aliedu.app.moviyan.data.model.ProviderKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 internal val DbJson = Json {
@@ -30,10 +32,14 @@ fun CatalogItem.toFavorite(addedAt: Long = System.currentTimeMillis()) = Favorit
     backdrop = backdrop,
     rating = rating,
     addedAt = addedAt,
+    genresJson = DbJson.encodeToString(ListSerializer(String.serializer()), genres),
 )
 
 fun FavoriteEntity.toCatalog(): CatalogItem {
     val kind = runCatching { ProviderKind.valueOf(provider) }.getOrDefault(ProviderKind.MOVIEBOX)
+    val genres = runCatching {
+        DbJson.decodeFromString(ListSerializer(String.serializer()), genresJson)
+    }.getOrDefault(emptyList())
     return CatalogItem(
         id = MediaId(kind, value),
         title = title,
@@ -42,6 +48,7 @@ fun FavoriteEntity.toCatalog(): CatalogItem {
         poster = poster,
         backdrop = backdrop,
         rating = rating,
+        genres = genres,
     )
 }
 

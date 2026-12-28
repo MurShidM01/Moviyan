@@ -34,6 +34,7 @@ data class CatalogItem(
     val backdrop: String? = null,
     val seasonCount: Int? = null,
     val rating: String? = null,
+    val genres: List<String> = emptyList(),
 )
 
 @Serializable

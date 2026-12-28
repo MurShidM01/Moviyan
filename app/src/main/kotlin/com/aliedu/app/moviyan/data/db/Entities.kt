@@ -15,6 +15,7 @@ data class FavoriteEntity(
     val backdrop: String?,
     val rating: String?,
     val addedAt: Long,
+    val genresJson: String = "[]",
 )
 
 @Entity(tableName = "history")
