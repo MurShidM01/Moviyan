@@ -1,6 +1,8 @@
 package com.aliedu.app.moviyan.data.prefs
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -13,6 +15,7 @@ import com.aliedu.app.moviyan.data.provider.AddonRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -71,7 +74,11 @@ val DEFAULT_ADDONS = listOf(
     ),
 )
 
-class Store(private val context: Context) {
+class Store internal constructor(
+    private val dataStore: DataStore<Preferences>,
+) {
+    constructor(context: Context) : this(context.dataStore)
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private object Keys {
@@ -87,9 +94,12 @@ class Store(private val context: Context) {
         val QUALITY = stringPreferencesKey("preferred_quality")
         val RECENTS = stringPreferencesKey("recent_searches")
         val FAMILY = stringPreferencesKey("family_mode")
+        val FAVORITES_BACKUP = stringPreferencesKey("favorites_corrupt_backup")
+        val HISTORY_BACKUP = stringPreferencesKey("history_corrupt_backup")
+        val RESUME_BACKUP = stringPreferencesKey("resume_corrupt_backup")
     }
 
-    val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
+    val prefs: Flow<Prefs> = dataStore.data.map { p ->
         Prefs(
             theme = p[Keys.THEME] ?: "system",
             enabledProviders = p[Keys.PROVIDERS]?.split(',')?.filter { it.isNotBlank() }?.toSet()
@@ -98,24 +108,34 @@ class Store(private val context: Context) {
                     else stored + ProviderKind.FILMYFLOW.name
                 }
                 ?: Prefs().enabledProviders,
-            addons = decode(p[Keys.ADDONS], ListSerializer(AddonConfig.serializer()), DEFAULT_ADDONS),
-            favorites = decode(p[Keys.FAVORITES], ListSerializer(CatalogItem.serializer()), emptyList()),
-            history = decode(p[Keys.HISTORY], ListSerializer(HistoryEntry.serializer()), emptyList()),
-            resume = decode(p[Keys.RESUME], ListSerializer(ResumeEntry.serializer()), emptyList()),
+            addons = PrefsJson.decode(p[Keys.ADDONS], ListSerializer(AddonConfig.serializer()), DEFAULT_ADDONS).value,
+            favorites = PrefsJson.decode(p[Keys.FAVORITES], ListSerializer(CatalogItem.serializer()), emptyList()).value,
+            history = PrefsJson.decode(p[Keys.HISTORY], ListSerializer(HistoryEntry.serializer()), emptyList()).value,
+            resume = PrefsJson.decode(p[Keys.RESUME], ListSerializer(ResumeEntry.serializer()), emptyList()).value,
             autoplayNext = p[Keys.AUTOPLAY]?.toBooleanStrictOrNull() ?: true,
             subtitleScale = p[Keys.SUB_SCALE]?.toFloatOrNull() ?: 1f,
             preferredQuality = p[Keys.QUALITY] ?: "auto",
-            recentSearches = p[Keys.RECENTS]
-                ?.split('\n')
-                ?.map { it.trim() }
-                ?.filter { it.isNotBlank() }
-                ?: emptyList(),
+            recentSearches = parseRecentSearches(p[Keys.RECENTS]),
             familyMode = p[Keys.FAMILY]?.toBooleanStrictOrNull() ?: false,
         )
     }
 
-    private fun <T> decode(raw: String?, serializer: kotlinx.serialization.KSerializer<T>, fallback: T): T =
-        raw?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() } ?: fallback
+    /**
+     * Decodes inside an edit transaction and quarantines unparseable raw JSON
+     * under its backup key before the mutator replaces it. A corrupt list
+     * therefore cannot silently turn into a permanent empty wipe.
+     */
+    private fun <T> decodeForEdit(
+        p: MutablePreferences,
+        key: Preferences.Key<String>,
+        backupKey: Preferences.Key<String>,
+        serializer: KSerializer<T>,
+        fallback: T,
+    ): T {
+        val decoded = PrefsJson.decode(p[key], serializer, fallback)
+        decoded.corruptRaw?.let { p[backupKey] = it }
+        return decoded.value
+    }
 
     suspend fun setTheme(theme: String) = edit { it[Keys.THEME] = theme }
 
@@ -150,28 +170,38 @@ class Store(private val context: Context) {
     suspend fun addRecentSearch(query: String) {
         val clean = query.replace('\n', ' ').trim()
         if (clean.length < 2) return
-        val current = prefs.first().recentSearches
-        val next = (listOf(clean) + current.filterNot { it.equals(clean, true) }).take(8)
-        edit { it[Keys.RECENTS] = next.joinToString("\n") }
+        edit { p ->
+            val current = parseRecentSearches(p[Keys.RECENTS])
+            p[Keys.RECENTS] = mergeRecentSearches(current, clean).joinToString("\n")
+        }
     }
 
     suspend fun clearRecentSearches() = edit { it.remove(Keys.RECENTS) }
 
     suspend fun toggleFavorite(item: CatalogItem) {
-        val current = prefs.first().favorites
-        val next = if (current.any { it.id.key == item.id.key }) {
-            current.filterNot { it.id.key == item.id.key }
-        } else listOf(item) + current
-        edit { it[Keys.FAVORITES] = json.encodeToString(ListSerializer(CatalogItem.serializer()), next) }
+        val serializer = ListSerializer(CatalogItem.serializer())
+        edit { p ->
+            val current = decodeForEdit(p, Keys.FAVORITES, Keys.FAVORITES_BACKUP, serializer, emptyList())
+            val next = mergeFavorites(current, item)
+            p[Keys.FAVORITES] = json.encodeToString(serializer, next)
+        }
     }
 
     suspend fun recordHistory(entry: HistoryEntry) {
-        val current = prefs.first().history.filterNot { it.details.id.key == entry.details.id.key }
-        val next = (listOf(entry) + current).take(60)
-        edit { it[Keys.HISTORY] = json.encodeToString(ListSerializer(HistoryEntry.serializer()), next) }
+        val serializer = ListSerializer(HistoryEntry.serializer())
+        edit { p ->
+            val current = decodeForEdit(p, Keys.HISTORY, Keys.HISTORY_BACKUP, serializer, emptyList())
+            val next = mergeHistoryEntries(current, entry)
+            p[Keys.HISTORY] = json.encodeToString(serializer, next)
+        }
     }
 
-    suspend fun clearHistory() = edit { it.remove(Keys.HISTORY); it.remove(Keys.RESUME) }
+    suspend fun clearHistory() = edit {
+        it.remove(Keys.HISTORY)
+        it.remove(Keys.RESUME)
+        it.remove(Keys.HISTORY_BACKUP)
+        it.remove(Keys.RESUME_BACKUP)
+    }
 
     /** Drops the preference copies now that Room owns favourites, history and resume. */
     suspend fun clearLegacy() = edit {
@@ -181,14 +211,17 @@ class Store(private val context: Context) {
     }
 
     suspend fun saveResume(entry: ResumeEntry) {
-        val current = prefs.first().resume.filterNot { it.key == entry.key }
-        val next = (listOf(entry) + current).take(120)
-        edit { it[Keys.RESUME] = json.encodeToString(ListSerializer(ResumeEntry.serializer()), next) }
+        val serializer = ListSerializer(ResumeEntry.serializer())
+        edit { p ->
+            val current = decodeForEdit(p, Keys.RESUME, Keys.RESUME_BACKUP, serializer, emptyList())
+            val next = mergeResumeEntries(current, entry)
+            p[Keys.RESUME] = json.encodeToString(serializer, next)
+        }
     }
 
     suspend fun resumeFor(key: String): ResumeEntry? = prefs.first().resume.firstOrNull { it.key == key }
 
-    private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
-        context.dataStore.edit(block)
+    private suspend fun edit(block: (MutablePreferences) -> Unit) {
+        dataStore.edit(block)
     }
 }
