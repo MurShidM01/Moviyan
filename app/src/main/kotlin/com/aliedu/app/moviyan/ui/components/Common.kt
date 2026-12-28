@@ -13,7 +13,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
@@ -62,7 +65,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -102,19 +113,37 @@ internal fun familyBlocked(item: CatalogItem): Boolean =
 fun Pressable(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role? = Role.Button,
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.968f else 1f,
+        targetValue = if (pressed && enabled) 0.968f else 1f,
         animationSpec = spring(stiffness = 700f, dampingRatio = 0.7f),
         label = "press",
     )
     Box(
         modifier = modifier
             .scale(scale)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .then(
+                if (focused) {
+                    Modifier.border(
+                        2.dp,
+                        LocalMoviyanPalette.current.accent,
+                        RoundedCornerShape(12.dp),
+                    )
+                } else Modifier
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = role,
+                onClick = onClick,
+            )
     ) { content() }
 }
 
@@ -187,8 +216,8 @@ fun SectionHead(
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -227,6 +256,7 @@ fun PosterCard(
     val notice = LocalFamilyBlockedNotice.current
     Column(modifier = if (fillWidth) modifier.fillMaxWidth() else modifier.width(width)) {
         Pressable(onClick = { if (blocked) notice(item.title) else onClick() }) {
+            Column(Modifier.fillMaxWidth()) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -324,26 +354,27 @@ fun PosterCard(
 
                 if (blocked) FamilyMask()
             }
-        }
 
-        if (showTitle) {
-            Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
-            Text(
-                if (blocked) "Hidden by Family mode" else item.title,
-                style = if (compact) MaterialTheme.typography.labelLarge
-                else MaterialTheme.typography.titleSmall,
-                color = if (blocked) MaterialTheme.colorScheme.onSurfaceVariant
-                else LocalContentColor.current,
-                maxLines = if (compact) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (item.year != null && !compact) {
-                Spacer(Modifier.height(2.dp))
+            if (showTitle) {
+                Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
                 Text(
-                    item.year,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (blocked) "Hidden by Family mode" else item.title,
+                    style = if (compact) MaterialTheme.typography.labelLarge
+                    else MaterialTheme.typography.titleSmall,
+                    color = if (blocked) MaterialTheme.colorScheme.onSurfaceVariant
+                    else LocalContentColor.current,
+                    maxLines = if (compact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (item.year != null && !compact) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        item.year,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             }
         }
     }
@@ -462,15 +493,23 @@ fun AccentButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     loading: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val palette = LocalMoviyanPalette.current
+    val active = enabled && !loading
     Surface(
         shape = RoundedCornerShape(50),
         color = palette.accent,
         contentColor = palette.onAccent,
-        modifier = modifier,
+        modifier = modifier.alpha(if (enabled) 1f else 0.42f),
     ) {
-        Pressable(onClick = onClick) {
+        Pressable(
+            onClick = onClick,
+            enabled = active,
+            modifier = Modifier.semantics {
+                if (!enabled) stateDescription = "Unavailable"
+            },
+        ) {
             Row(
                 Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -538,6 +577,7 @@ fun CircleAction(
     filled: Boolean = false,
     tint: Color? = null,
     iconSize: Dp = 18.dp,
+    contentDescription: String? = null,
 ) {
     val palette = LocalMoviyanPalette.current
     Surface(
@@ -554,7 +594,7 @@ fun CircleAction(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     icon,
-                    null,
+                    contentDescription = contentDescription,
                     tint = tint ?: if (filled) palette.onAccent else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(iconSize),
                 )
@@ -601,6 +641,7 @@ fun SelectChip(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalMoviyanPalette.current
+    val haptics = LocalHapticFeedback.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
@@ -611,7 +652,18 @@ fun SelectChip(
             if (selected) Color.Transparent else MaterialTheme.colorScheme.border,
         ),
     ) {
-        Pressable(onClick = onClick) {
+        Pressable(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+            role = null,
+            modifier = Modifier.semantics {
+                role = Role.Checkbox
+                toggleableState = ToggleableState(selected)
+                stateDescription = if (selected) "Selected" else "Not selected"
+            },
+        ) {
             Text(
                 text,
                 style = MaterialTheme.typography.labelMedium,
@@ -733,17 +785,66 @@ fun ErrorState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (onRetry != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Try again",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accent,
-                    modifier = Modifier
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onRetry)
-                        .padding(vertical = 2.dp),
-                )
+                        .clickable(role = Role.Button, onClick = onRetry)
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        "Try again",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.accent,
+                    )
+                }
             }
+        }
+    }
+}
+
+/** Slim, dismissible banner used for resolve/download notices on any screen. */
+@Composable
+fun NoticeBanner(
+    notice: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalMoviyanPalette.current
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.accent.copy(alpha = 0.14f))
+            .border(1.dp, palette.accent.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.Download,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            notice,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.accent,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier
+                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "Dismiss",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -845,7 +946,11 @@ fun Segmented(
                     .weight(1f)
                     .clip(RoundedCornerShape(11.dp))
                     .background(if (isSelected) palette.accent else Color.Transparent)
-                    .clickable { onSelect(index) }
+                    .selectable(
+                        selected = isSelected,
+                        onClick = { onSelect(index) },
+                        role = Role.Tab,
+                    )
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {

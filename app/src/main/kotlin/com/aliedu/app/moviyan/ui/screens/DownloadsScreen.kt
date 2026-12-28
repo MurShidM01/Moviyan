@@ -1,5 +1,6 @@
 package com.aliedu.app.moviyan.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,6 +62,7 @@ import com.aliedu.app.moviyan.data.download.DownloadItem
 import com.aliedu.app.moviyan.ui.state.MainViewModel
 import com.aliedu.app.moviyan.ui.components.EmptyState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
+import com.aliedu.app.moviyan.ui.components.NoticeBanner
 import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.Segmented
 import com.aliedu.app.moviyan.ui.components.qualityLabel
@@ -92,27 +95,42 @@ fun DownloadsScreen(vm: MainViewModel) {
         2 -> downloads.filter { it.isComplete }
         else -> downloads
     }
-    val grouped = remember(visible, downloads) { groupDownloads(visible, downloads) }
+    val grouped = remember(visible) { groupDownloads(visible) }
     var openSeries by remember { mutableStateOf<String?>(null) }
-    val openEpisodes = remember(downloads, openSeries) {
+    val openEpisodes = remember(visible, openSeries) {
         val key = openSeries ?: return@remember emptyList()
-        downloads.filter { it.isSeriesEpisode() && it.seriesKey() == key }
+        visible.filter { it.isSeriesEpisode() && it.seriesKey() == key }
             .sortedWith(EpisodeOrder)
     }
     LaunchedEffect(openSeries, openEpisodes.isEmpty()) {
         if (openSeries != null && openEpisodes.isEmpty()) openSeries = null
     }
+    val notice = vm.downloadNotice
     if (openSeries != null && openEpisodes.isNotEmpty()) {
-        DownloadsSeriesDetail(
-            vm = vm,
-            title = openEpisodes.first().entity.title,
-            poster = openEpisodes.first().entity.poster,
-            episodes = openEpisodes,
-            onBack = { openSeries = null },
-        )
+        BackHandler { openSeries = null }
+        Box(Modifier.fillMaxSize()) {
+            DownloadsSeriesDetail(
+                vm = vm,
+                title = openEpisodes.first().entity.title,
+                poster = openEpisodes.first().entity.poster,
+                episodes = openEpisodes,
+                onBack = { openSeries = null },
+            )
+            notice?.let {
+                NoticeBanner(
+                    notice = it,
+                    onDismiss = { vm.dismissDownloadNotice() },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+        }
         return
     }
 
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -178,8 +196,8 @@ fun DownloadsScreen(vm: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { vm.pauseAllDownloads() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .clickable(role = Role.Button) { vm.pauseAllDownloads() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                     }
                     if (running > 0 && paused > 0) Spacer(Modifier.width(10.dp))
@@ -190,8 +208,8 @@ fun DownloadsScreen(vm: MainViewModel) {
                             color = palette.accent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { vm.resumeAllDownloads() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .clickable(role = Role.Button) { vm.resumeAllDownloads() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                     }
                 }
@@ -238,6 +256,17 @@ fun DownloadsScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(8.dp))
             }
         }
+    }
+    notice?.let {
+        NoticeBanner(
+            notice = it,
+            onDismiss = { vm.dismissDownloadNotice() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+    }
     }
 }
 
@@ -428,8 +457,8 @@ private fun DownloadsSeriesDetail(
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onBack)
-                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -611,10 +640,7 @@ private fun episodeLabel(item: DownloadItem): String {
     return if (e.season > 0) "S${e.season}E${e.episode}" else e.title
 }
 
-private fun groupDownloads(
-    items: List<DownloadItem>,
-    all: List<DownloadItem> = items,
-): List<DownloadListItem> {
+private fun groupDownloads(items: List<DownloadItem>): List<DownloadListItem> {
     val seenSeries = mutableSetOf<String>()
     val out = mutableListOf<DownloadListItem>()
     items.forEach { item ->
@@ -624,7 +650,7 @@ private fun groupDownloads(
         }
         val key = item.seriesKey()
         if (seenSeries.add(key)) {
-            val episodes = all
+            val episodes = items
                 .filter { it.isSeriesEpisode() && it.seriesKey() == key }
                 .sortedWith(EpisodeOrder)
             out.add(

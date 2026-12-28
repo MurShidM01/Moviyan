@@ -157,6 +157,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var resolveError by mutableStateOf<String?>(null)
         private set
+    /** True when the last failed resolve can be retried with the same release. */
+    var canRetryResolve by mutableStateOf(false)
+        private set
     var downloadNotice by mutableStateOf<String?>(null)
         private set
     var downloadBusy by mutableStateOf(false)
@@ -202,6 +205,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Highest home page currently on screen; zero until the first load lands. */
     private var homePage = 0
     private var lastDetailsId: MediaId? = null
+    private var autoPlayPending = false
+    private var failedPlay: Triple<MediaDetails, Release, Boolean>? = null
 
     init {
         viewModelScope.launch {
@@ -436,18 +441,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** True when [id] is already the title being shown or loaded. */
     fun isShowing(id: MediaId): Boolean = lastDetailsId?.key == id.key
 
-    fun openDetails(id: MediaId) {
+    fun openDetails(id: MediaId, autoPlay: Boolean = false) {
         lastDetailsId = id
+        autoPlayPending = autoPlay
         val current = (details as? Loadable.Ready)?.value
         if (current?.id?.key == id.key) {
             // Same title: keep the page as it is, but retry the "For You" row
             // if it never arrived the first time.
             if (recommendations !is Loadable.Ready) loadRecommendations(current)
+            if (autoPlay) {
+                val ready = (releases as? Loadable.Ready<ReleaseBundle>)?.value
+                val best = ready?.let { bestRelease(it) }
+                when {
+                    best != null -> play(current, best, resume = resumePoint != null)
+                    releases is Loadable.Failed ->
+                        loadReleases(current, selectedSeason, selectedEpisode)
+                }
+            }
             return
         }
         detailsJob?.cancel()
         recommendationsJob?.cancel()
         previewJob?.cancel()
+        releasesJob?.cancel()
+        resolveError = null
+        canRetryResolve = false
+        failedPlay = null
         details = Loadable.Loading
         recommendations = Loadable.Idle
         releases = Loadable.Idle
@@ -458,6 +477,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess { d ->
                     currentCoroutineContext().ensureActive()
                     if (blocked(d)) {
+                        autoPlayPending = false
                         details = Loadable.Failed(FAMILY_BLOCKED)
                         _familyBlockTitle.value = d.title
                         return@onSuccess
@@ -470,7 +490,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     selectedEpisode = episode
                     loadReleases(d, season, episode)
                 }
-                .onFailure { details = Loadable.Failed(ErrorText.of(it)) }
+                .onFailure {
+                    autoPlayPending = false
+                    details = Loadable.Failed(ErrorText.of(it))
+                }
         }
     }
 
@@ -523,6 +546,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             } else Loadable.Ready(bundle)
             loadPreview(d, bundle)
+            if (autoPlayPending) {
+                autoPlayPending = false
+                val best = bestRelease(bundle)
+                if (best != null && (details as? Loadable.Ready)?.value?.id?.key == d.id.key) {
+                    play(d, best, resume = false)
+                }
+            }
         }
     }
 
@@ -560,8 +590,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "${id.key}:s${season}e${episode}"
 
     fun play(d: MediaDetails, release: Release, resume: Boolean = false) {
+        autoPlayPending = false
         if (blocked(d)) {
             resolveError = FAMILY_BLOCKED
+            canRetryResolve = false
+            failedPlay = null
             return
         }
         val bundle = (releases as? Loadable.Ready)?.value?.releases.orEmpty()
@@ -571,10 +604,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playJob = viewModelScope.launch {
             resolvingRelease = release
             resolveError = null
+            canRetryResolve = false
+            failedPlay = null
             val source = runCatchingCancellable { repo.resolve(release, d) }.getOrNull()
             currentCoroutineContext().ensureActive()
             if (source == null) {
                 resolveError = "This source could not be resolved. Try another mirror."
+                failedPlay = Triple(d, release, resume)
+                canRetryResolve = true
                 resolvingRelease = null
             } else {
                 playbackSource = source
@@ -582,6 +619,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 resolvingRelease = null
             }
         }
+    }
+
+    /** Retries the release whose resolve failed, keeping its resume intent. */
+    fun retryResolve() {
+        val retry = failedPlay ?: return
+        play(retry.first, retry.second, resume = retry.third)
     }
 
     fun playNextEpisode(details: MediaDetails, season: Int, episode: Int) {
@@ -593,20 +636,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val targetSeason = next?.season ?: nextSeason?.number ?: return
         val targetEpisode = next?.number ?: nextSeason?.episodes?.firstOrNull()?.number ?: return
 
+        autoPlayPending = false
         playJob?.cancel()
         playJob = viewModelScope.launch {
             resolvingRelease = Release(provider = details.id.provider, filename = "next")
             startFromResume = false
+            resolveError = null
+            canRetryResolve = false
+            failedPlay = null
             val bundle = repo.releases(details, targetSeason, targetEpisode, activeKinds())
             currentCoroutineContext().ensureActive()
+            val loaded = if (bundle.releases.isEmpty()) {
+                Loadable.Failed(
+                    bundle.failures.firstOrNull()?.let { ErrorText.of(it.message) } ?: ErrorText.NO_SOURCES
+                )
+            } else Loadable.Ready(bundle)
+            selectedSeason = targetSeason
+            selectedEpisode = targetEpisode
+            releases = loaded
+            resumePoint = null
+            loadPreview(details, bundle)
             val best = bestRelease(bundle)
             if (best == null) {
                 resolveError = "No source for the next episode"
                 resolvingRelease = null
                 return@launch
             }
-            selectedSeason = targetSeason
-            selectedEpisode = targetEpisode
             playbackReleases = bundle.releases.ifEmpty { listOf(best) }
             val source = runCatchingCancellable { repo.resolve(best, details) }.getOrNull()
             currentCoroutineContext().ensureActive()
@@ -713,6 +768,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissResolveError() {
         resolveError = null
+        canRetryResolve = false
+        failedPlay = null
     }
 
     fun addToHistory(d: MediaDetails, season: Int, episode: Int, position: Long, duration: Long) {
@@ -1012,5 +1069,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         year = d.year,
         poster = d.poster,
         rating = d.rating,
+        genres = d.genres,
     )
 }

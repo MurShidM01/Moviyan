@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +61,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -69,6 +74,7 @@ import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.core.Net
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.isLocalOrPrivateHost
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.ProviderKind
@@ -88,6 +94,7 @@ import com.aliedu.app.moviyan.ui.theme.themeOptions
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
@@ -155,7 +162,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { vm.toggleProvider(kind.name) }
+                            .clickable(role = Role.Button) { vm.toggleProvider(kind.name) }
                             .padding(vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -243,10 +250,10 @@ fun SettingsScreen(vm: MainViewModel) {
                         // no longer collides with the toggle.
                         Box(
                             Modifier
-                                .size(32.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .border(1.dp, MaterialTheme.colorScheme.border, CircleShape)
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     vm.saveAddons(prefs.addons.filterNot { it.manifestUrl == addon.manifestUrl })
                                 },
                             contentAlignment = Alignment.Center,
@@ -302,10 +309,10 @@ fun SettingsScreen(vm: MainViewModel) {
                     }
                     Box(
                         Modifier
-                            .size(32.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(if (adding) MaterialTheme.colorScheme.surfaceVariant else palette.accent)
-                            .clickable(enabled = !adding) {
+                            .clickable(enabled = !adding, role = Role.Button) {
                                 if (addonUrl.isBlank()) return@clickable
                                 adding = true
                                 scope.launch {
@@ -331,7 +338,7 @@ fun SettingsScreen(vm: MainViewModel) {
                         } else {
                             Icon(
                                 Icons.Rounded.Add,
-                                null,
+                                contentDescription = "Add add-on",
                                 tint = palette.onAccent,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -385,7 +392,10 @@ fun SettingsScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(6.dp))
                 Text("Preferred quality", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(9.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     listOf("auto", "2160p", "1080p", "720p").forEach { quality ->
                         SelectChip(
                             text = if (quality == "auto") "Auto" else quality,
@@ -421,8 +431,8 @@ fun SettingsScreen(vm: MainViewModel) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { confirmClear = true }
-                        .padding(vertical = 8.dp),
+                        .clickable(role = Role.Button) { confirmClear = true }
+                        .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -477,10 +487,13 @@ fun SettingsScreen(vm: MainViewModel) {
                     icon = Icons.Rounded.NewReleases,
                     title = "Latest release",
                     value = releaseLabel(vm.updateState),
+                    enabled = vm.updateState !is UpdateState.Checking,
                 ) {
                     when (val state = vm.updateState) {
                         is UpdateState.Available -> openUrl(context, state.url)
                         is UpdateState.Unavailable -> vm.checkForUpdates(force = true)
+                        UpdateState.Idle -> vm.checkForUpdates(force = true)
+                        UpdateState.Checking -> Unit
                         else -> openUrl(context, BuildConfig.GITHUB_RELEASES)
                     }
                 }
@@ -562,13 +575,14 @@ private fun AboutRow(
     icon: ImageVector,
     title: String,
     value: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -684,20 +698,6 @@ private suspend fun fetchAddon(raw: String): AddonConfig {
     )
 }
 
-private fun isLocalOrPrivateHost(rawHost: String): Boolean {
-    val host = rawHost.lowercase().trim('[', ']')
-    if (host == "localhost" || host == "::1" || host == "0.0.0.0" || host.endsWith(".local")) return true
-    val parts = host.split('.').mapNotNull { it.toIntOrNull() }
-    if (parts.size == 4) {
-        val (a, b) = parts[0] to parts[1]
-        if (a == 10 || a == 127 || a == 0) return true
-        if (a == 169 && b == 254) return true
-        if (a == 192 && b == 168) return true
-        if (a == 172 && b in 16..31) return true
-    }
-    return false
-}
-
 @Composable
 private fun ThemeTile(
     key: String,
@@ -709,7 +709,11 @@ private fun ThemeTile(
     val preview = paletteFor(key, isSystemInDarkTheme())
     // No clip on the wrapper: rounding the whole block used to shear the bottom
     // corners off the theme name. Only the preview card carries a shape.
-    Pressable(onClick = onClick, modifier = modifier) {
+    Pressable(
+        onClick = onClick,
+        role = Role.RadioButton,
+        modifier = modifier.semantics { this.selected = selected },
+    ) {
         Column {
             Box(
                 Modifier

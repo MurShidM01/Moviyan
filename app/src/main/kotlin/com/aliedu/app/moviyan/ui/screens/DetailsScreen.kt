@@ -1,5 +1,6 @@
 package com.aliedu.app.moviyan.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -56,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +83,7 @@ import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.Hairline
 import com.aliedu.app.moviyan.ui.components.LabelValue
 import com.aliedu.app.moviyan.ui.components.MiniPlayer
+import com.aliedu.app.moviyan.ui.components.NoticeBanner
 import com.aliedu.app.moviyan.ui.components.PosterCard
 import com.aliedu.app.moviyan.ui.components.Pressable
 import com.aliedu.app.moviyan.ui.components.SectionHead
@@ -112,6 +117,7 @@ fun DetailsScreen(
                     onClick = onBack,
                     size = 42.dp,
                     iconSize = 19.dp,
+                    contentDescription = "Back",
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -123,6 +129,7 @@ fun DetailsScreen(
             val favorite = prefs.favorites.any { it.id.key == d.id.key }
             var expanded by remember(d.id.key) { mutableStateOf(false) }
             var downloadSheet by remember(d.id.key) { mutableStateOf(false) }
+            BackHandler(enabled = downloadSheet) { downloadSheet = false }
             var resourcesOpen by remember(d.id.key) { mutableStateOf(false) }
             var audioFilter by remember(d.id.key) { mutableStateOf<String?>(null) }
 
@@ -212,6 +219,30 @@ fun DetailsScreen(
                     }
 
                     item { ForYouBlock(vm, onOpen) }
+                }
+
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    vm.resolveError?.let { message ->
+                        ResolveErrorNotice(
+                            message = message,
+                            canRetry = vm.canRetryResolve,
+                            onRetry = { vm.retryResolve() },
+                            onDismiss = { vm.dismissResolveError() },
+                        )
+                    }
+                    vm.downloadNotice?.let { notice ->
+                        NoticeBanner(
+                            notice = notice,
+                            onDismiss = { vm.dismissDownloadNotice() },
+                        )
+                    }
                 }
 
                 if (hasReleases && canDownload) {
@@ -331,6 +362,7 @@ private fun TitleBlock(d: MediaDetails, resume: ResumeEntry?) {
 
 @Composable
 private fun OverviewBlock(description: String, expanded: Boolean, onToggle: () -> Unit) {
+    var hasOverflow by remember(description) { mutableStateOf(false) }
     Column(Modifier.padding(horizontal = 20.dp).padding(top = 18.dp)) {
         Eyebrow("Overview", color = LocalMoviyanPalette.current.accent)
         Spacer(Modifier.height(8.dp))
@@ -340,20 +372,23 @@ private fun OverviewBlock(description: String, expanded: Boolean, onToggle: () -
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = if (expanded) Int.MAX_VALUE else 4,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .animateContentSize()
-                .clickable(onClick = onToggle),
+            onTextLayout = { result ->
+                if (!expanded) hasOverflow = result.hasVisualOverflow
+            },
+            modifier = Modifier.animateContentSize(),
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (expanded) "Show less" else "Read more",
-            style = MaterialTheme.typography.labelMedium,
-            color = LocalMoviyanPalette.current.accent,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onToggle)
-                .padding(vertical = 2.dp),
-        )
+        if (hasOverflow || expanded) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (expanded) "Show less" else "Read more",
+                style = MaterialTheme.typography.labelMedium,
+                color = LocalMoviyanPalette.current.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+            )
+        }
     }
 }
 
@@ -380,7 +415,7 @@ private fun ActionRow(
                 .height(52.dp)
                 .clip(FabShape)
                 .background(if (enabled) palette.accent else palette.accent.copy(alpha = 0.35f))
-                .clickable(enabled = enabled && !busy, onClick = onWatch)
+                .clickable(enabled = enabled && !busy, role = Role.Button, onClick = onWatch)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -412,7 +447,7 @@ private fun ActionRow(
                 .height(52.dp)
                 .clip(FabShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                .clickable(onClick = onFavorite)
+                .clickable(role = Role.Button, onClick = onFavorite)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -486,10 +521,11 @@ private fun ResourcesBlock(
     }
     val visible = if (audioFilter == null) releases else releases.filter { it.language == audioFilter }
 
+    val sourcesFailed = state is Loadable.Failed
     val summary = when (state) {
         Loadable.Idle -> "Checking for sources"
         Loadable.Loading -> "Finding sources"
-        is Loadable.Failed -> "Tap to try again"
+        is Loadable.Failed -> "Tap to retry"
         is Loadable.Ready -> when {
             releases.isEmpty() -> "No sources yet"
             audioFilter != null -> "${visible.size} of ${releases.size} sources"
@@ -505,7 +541,14 @@ private fun ResourcesBlock(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                .clickable(onClick = onToggle)
+                .clickable(role = Role.Button) {
+                    if (sourcesFailed) {
+                        vm.loadReleases(d, vm.selectedSeason, vm.selectedEpisode)
+                        if (!expanded) onToggle()
+                    } else {
+                        onToggle()
+                    }
+                }
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -601,12 +644,6 @@ private fun ResourcesBlock(
                         Modifier.padding(horizontal = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        vm.resolveError?.let { message ->
-                            ErrorState(message) { vm.dismissResolveError() }
-                        }
-                        vm.downloadNotice?.let { notice ->
-                            DownloadNotice(notice) { vm.dismissDownloadNotice() }
-                        }
                         if (releases.isEmpty()) {
                             Text(
                                 "No playable sources for this title yet.",
@@ -677,7 +714,12 @@ private fun AudioPicker(
                                 if (selected) palette.accent.copy(alpha = 0.16f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                             )
-                            .clickable(enabled = !selected) { onSelect(dub) }
+                            .selectable(
+                                selected = selected,
+                                enabled = !selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(dub) },
+                            )
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -735,7 +777,10 @@ private fun AudioChip(
                 if (selected) palette.accent
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
             )
-            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
+            .then(
+                if (onClick == null) Modifier
+                else Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            )
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -771,37 +816,57 @@ private fun AudioSummary(audios: String) {
 }
 
 @Composable
-private fun DownloadNotice(notice: String, onDismiss: () -> Unit) {
-    Row(
+private fun ResolveErrorNotice(
+    message: String,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(LocalMoviyanPalette.current.accent.copy(alpha = 0.10f))
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
+            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.32f), shape)
             .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            Icons.Rounded.Download,
-            null,
-            tint = LocalMoviyanPalette.current.accent,
-            modifier = Modifier.size(15.dp),
-        )
-        Spacer(Modifier.width(7.dp))
         Text(
-            notice,
+            message,
             style = MaterialTheme.typography.labelMedium,
-            color = LocalMoviyanPalette.current.accent,
-            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.error,
         )
-        Text(
-            "Dismiss",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onDismiss)
-                .padding(4.dp),
-        )
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (canRetry) {
+                Box(
+                    Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onRetry),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Retry",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Dismiss",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -912,7 +977,11 @@ private fun EpisodeBlock(vm: MainViewModel, d: MediaDetails) {
                             if (selected) Color.Transparent else MaterialTheme.colorScheme.border,
                             RoundedCornerShape(11.dp),
                         )
-                        .clickable { vm.selectEpisode(season.number, ep.number) },
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { vm.selectEpisode(season.number, ep.number) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1029,7 +1098,7 @@ private fun DetailsSkeleton(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            CircleAction(Icons.Rounded.ArrowBack, onBack, size = 40.dp, iconSize = 18.dp)
+            CircleAction(Icons.Rounded.ArrowBack, onBack, size = 40.dp, iconSize = 18.dp, contentDescription = "Back")
         }
     }
 }

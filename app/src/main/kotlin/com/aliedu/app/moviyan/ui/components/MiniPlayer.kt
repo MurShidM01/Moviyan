@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.aliedu.app.moviyan.ui.components
 
 import android.content.Context
@@ -247,7 +249,7 @@ fun MiniPlayer(
         )
 
         when {
-            ended -> CenterControl(Icons.Rounded.Replay) {
+            ended -> CenterControl(Icons.Rounded.Replay, label = "Replay") {
                 player.seekTo(0)
                 player.play()
             }
@@ -258,7 +260,7 @@ fun MiniPlayer(
                 modifier = Modifier.align(Alignment.Center).size(34.dp),
             )
 
-            !playing -> CenterControl(Icons.Rounded.PlayArrow) {
+            !playing -> CenterControl(Icons.Rounded.PlayArrow, label = "Play") {
                 player.play()
             }
         }
@@ -352,17 +354,17 @@ fun MiniPlayer(
 /* ------------------------------------------------------------------ */
 
 @Composable
-private fun BoxScope.CenterControl(icon: ImageVector, onClick: () -> Unit) {
+private fun BoxScope.CenterControl(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(
         Modifier
             .align(Alignment.Center)
             .size(56.dp)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.46f))
-            .clickable(onClick = onClick),
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(28.dp))
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(28.dp))
     }
 }
 
@@ -375,10 +377,10 @@ private fun PlayerGlassButton(
 ) {
     Box(
         Modifier
-            .size(38.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.46f))
-            .clickable(onClick = onClick),
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
@@ -422,7 +424,7 @@ private fun PosterHero(
                     )
                 )
         )
-        CenterControl(Icons.Rounded.PlayArrow, onWatch)
+        CenterControl(Icons.Rounded.PlayArrow, label = "Watch now", onClick = onWatch)
         Row(
             Modifier
                 .fillMaxWidth()

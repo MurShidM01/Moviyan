@@ -1,13 +1,17 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.aliedu.app.moviyan.ui.screens
 
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -19,11 +23,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,15 +94,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -154,6 +178,8 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
     val activity = context as? Activity
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val haptic = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
 
     if (source == null) {
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -171,6 +197,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
     var buffered by remember { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1f) }
     var sheet by remember { mutableStateOf(Sheet.NONE) }
+    BackHandler(enabled = sheet != Sheet.NONE) { sheet = Sheet.NONE }
     var error by remember { mutableStateOf<String?>(null) }
     var ended by remember(source.url) { mutableStateOf(false) }
     var resumeAt by remember(source.url) { mutableStateOf<Long?>(null) }
@@ -263,6 +290,9 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                     .setSubtitleConfigurations(subs)
                     .build()
                 setMediaItem(item)
+                // A quality/source swap creates a fresh player; keep the
+                // viewer's chosen speed instead of dropping back to 1x.
+                setPlaybackSpeed(speed)
                 prepare()
                 playWhenReady = true
             }
@@ -282,6 +312,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
             }
 
             override fun onPlayerError(e: PlaybackException) {
+                sheet = Sheet.NONE
                 error = playbackMessage(e)
             }
         }
@@ -434,6 +465,9 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
     LaunchedEffect(configuration.orientation) {
         controlsVisible = true
     }
+    val currentError by rememberUpdatedState(error)
+    val currentDuration by rememberUpdatedState(duration)
+    val currentSpeed by rememberUpdatedState(speed)
 
     LaunchedEffect(ended) {
         if (ended && prefs.autoplayNext) {
@@ -485,10 +519,52 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(player, locked, duration) {
+                .semantics {
+                    contentDescription = "Video player"
+                    role = Role.Button
+                    stateDescription = if (isPlaying) "Playing" else "Paused"
+                    onClick(label = if (isPlaying) "Pause" else "Play") {
+                        if (error != null) return@onClick true
+                        if (player.isPlaying) player.pause() else player.play()
+                        controlsVisible = true
+                        true
+                    }
+                }
+                .focusable()
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || error != null) return@onKeyEvent false
+                    when (event.key) {
+                        Key.DirectionCenter, Key.Spacebar, Key.Enter -> {
+                            if (player.isPlaying) player.pause() else player.play()
+                            controlsVisible = true
+                            haptic()
+                            true
+                        }
+                        Key.DirectionLeft -> {
+                            player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            val raw = player.currentPosition + 10_000
+                            player.seekTo(if (duration > 0) raw.coerceAtMost(duration) else raw)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .pointerInput(player, locked, haptics) {
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = true)
+
+                        if (currentError != null) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                            return@awaitEachGesture
+                        }
 
                         if (locked) {
                             lockUiVisible = true
@@ -524,61 +600,83 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                                 mode = 3
                                 boosting = true
                                 player.setPlaybackSpeed(2f)
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
                         }
 
                         var pressed = true
-                        while (pressed) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            dx = change.position.x - start.x
-                            dy = change.position.y - start.y
+                        var completed = false
+                        try {
+                            while (pressed) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                dx = change.position.x - start.x
+                                dy = change.position.y - start.y
 
-                            if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
-                                boostJob.cancel()
-                                mode = if (abs(dx) > abs(dy)) 1 else 2
-                                if (mode == 1) scrubBase = player.currentPosition
-                            }
-
-                            when (mode) {
-                                1 -> {
-                                    val delta = (dx / screenW * 150_000f).toLong()
-                                    seekDelta = delta
-                                    // Before the duration is known the upper
-                                    // bound is 0, which would pin every scrub
-                                    // to the start of the film.
-                                    val raw = scrubBase + delta
-                                    seekPreview = if (duration > 0) raw.coerceIn(0, duration)
-                                    else raw.coerceAtLeast(0)
-                                    controlsVisible = true
+                                if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
+                                    boostJob.cancel()
+                                    mode = if (abs(dx) > abs(dy)) 1 else 2
+                                    if (mode == 1) scrubBase = player.currentPosition
                                 }
-                                2 -> {
-                                    if (start.x > screenW / 2f) {
-                                        val target = (startVolume + (-dy / screenH) * maxVolume * 1.4f)
-                                            .roundToInt()
-                                            .coerceIn(0, maxVolume)
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                                        volumeLevel = target.toFloat() / maxVolume
-                                    } else {
-                                        val target = (startBrightness + (-dy / screenH))
-                                            .coerceIn(0.04f, 1f)
-                                        activity?.window?.let { window ->
-                                            val attrs = window.attributes
-                                            attrs.screenBrightness = target
-                                            window.attributes = attrs
+
+                                when (mode) {
+                                    1 -> {
+                                        val delta = (dx / screenW * 150_000f).toLong()
+                                        seekDelta = delta
+                                        // Before the duration is known the upper
+                                        // bound is 0, which would pin every scrub
+                                        // to the start of the film.
+                                        val raw = scrubBase + delta
+                                        seekPreview = if (currentDuration > 0) raw.coerceIn(0, currentDuration)
+                                        else raw.coerceAtLeast(0)
+                                        controlsVisible = true
+                                    }
+                                    2 -> {
+                                        if (start.x > screenW / 2f) {
+                                            val target = (startVolume + (-dy / screenH) * maxVolume * 1.4f)
+                                                .roundToInt()
+                                                .coerceIn(0, maxVolume)
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                                            volumeLevel = target.toFloat() / maxVolume
+                                        } else {
+                                            val target = (startBrightness + (-dy / screenH))
+                                                .coerceIn(0.04f, 1f)
+                                            activity?.window?.let { window ->
+                                                val attrs = window.attributes
+                                                attrs.screenBrightness = target
+                                                window.attributes = attrs
+                                            }
+                                            brightnessLevel = target
                                         }
-                                        brightnessLevel = target
                                     }
                                 }
-                            }
 
-                            pressed = change.pressed
+                                pressed = change.pressed
+                            }
+                            completed = true
+                        } finally {
+                            // If the gesture is cancelled (source swap, rotation,
+                            // error) do not leave hold-speed or a HUD stuck on.
+                            boostJob.cancel()
+                            if (!completed) {
+                                if (mode == 3) {
+                                    player.setPlaybackSpeed(currentSpeed)
+                                    boosting = false
+                                }
+                                if (mode == 1) {
+                                    seekPreview = null
+                                    seekDelta = 0
+                                }
+                                if (mode == 2) {
+                                    volumeLevel = null
+                                    brightnessLevel = null
+                                }
+                            }
                         }
-                        boostJob.cancel()
 
                         when (mode) {
                             3 -> {
-                                player.setPlaybackSpeed(speed)
+                                player.setPlaybackSpeed(currentSpeed)
                                 boosting = false
                             }
                             1 -> {
@@ -605,12 +703,13 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                                     val raw = player.currentPosition + if (forward) 10_000 else -10_000
                                     // A zero duration means "not known yet"; clamping
                                     // to it would seek back to 0 instead of +10s.
-                                    val target = if (duration > 0) raw.coerceIn(0, duration)
+                                    val target = if (currentDuration > 0) raw.coerceIn(0, currentDuration)
                                     else raw.coerceAtLeast(0)
                                     player.seekTo(target)
                                     position = target
                                     burst = Burst(forward, System.nanoTime())
                                     controlsVisible = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 } else {
                                     lastTap = now
                                     val token = ++tapToken
@@ -749,7 +848,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
         }
 
         // Resume prompt: never jump the viewer without asking first.
-        resumeAt?.let { saved ->
+        resumeAt?.takeIf { error == null }?.let { saved ->
             Row(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -779,24 +878,24 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                     color = Color.White.copy(alpha = 0.68f),
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             resumeAt = null
                             player.seekTo(0)
                             controlsVisible = true
                         }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 )
                 Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
                         .background(palette.accent)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             player.seekTo(saved)
                             resumeAt = null
                             controlsVisible = true
                         }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
                         "Resume",
@@ -809,7 +908,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
         }
 
         AnimatedVisibility(
-            visible = !locked && (controlsVisible || sheet != Sheet.NONE),
+            visible = !locked && error == null && (controlsVisible || sheet != Sheet.NONE),
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -840,7 +939,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onBack),
+                            .clickable(role = Role.Button, onClick = onBack),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -885,7 +984,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                             Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .clickable { vm.playNextEpisode(details, season, episode) },
+                                .clickable(role = Role.Button) { vm.playNextEpisode(details, season, episode) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -901,7 +1000,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                             Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     runCatching {
                                         activity?.enterPictureInPictureMode(
                                             PictureInPictureParams.Builder()
@@ -931,6 +1030,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         { player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0)) },
                         size = 46,
                         fill = 0.14f,
+                        label = "Rewind 10 seconds",
                     ) {
                         Icon(Icons.Rounded.Replay10, null, tint = Color.White, modifier = Modifier.size(28.dp))
                     }
@@ -939,7 +1039,12 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                             .size(64.dp)
                             .clip(CircleShape)
                             .background(palette.accent)
+                            .semantics {
+                                contentDescription = if (isPlaying) "Pause" else "Play"
+                                role = Role.Button
+                            }
                             .clickable {
+                                haptic()
                                 if (player.isPlaying) player.pause() else player.play()
                                 controlsVisible = true
                             },
@@ -959,6 +1064,7 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         },
                         size = 46,
                         fill = 0.14f,
+                        label = "Forward 10 seconds",
                     ) {
                         Icon(Icons.Rounded.Forward10, null, tint = Color.White, modifier = Modifier.size(28.dp))
                     }
@@ -983,10 +1089,11 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         },
                         size = 46,
                         fill = 0.30f,
+                        label = "Lock controls",
                     ) {
                         Icon(
                             Icons.Rounded.Lock,
-                            contentDescription = "Lock controls",
+                            contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1059,9 +1166,12 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                             }
                         }
                         ToolAction(Icons.Rounded.ScreenRotation, "Rotate") {
+                            // Use the actual current orientation: requestedOrientation
+                            // is UNSPECIFIED when the player opens already in
+                            // landscape, which made the button a no-op.
+                            val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                             activity?.requestedOrientation =
-                                if (activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
-                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                                 else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                         }
                     }
@@ -1094,10 +1204,11 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                         },
                         size = 46,
                         fill = 0.45f,
+                        label = "Unlock controls",
                     ) {
                         Icon(
                             Icons.Rounded.LockOpen,
-                            contentDescription = "Unlock controls",
+                            contentDescription = null,
                             tint = Color.White.copy(alpha = 0.9f),
                             modifier = Modifier.size(20.dp),
                         )
@@ -1243,6 +1354,8 @@ private fun PlayerSeekBar(
 ) {
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     var trackWidth by remember { mutableStateOf(1f) }
+    var focused by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val progress = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val bufferedFraction = if (duration > 0) (buffered.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val shown = dragFraction ?: progress
@@ -1252,6 +1365,41 @@ private fun PlayerSeekBar(
         Modifier
             .fillMaxWidth()
             .height(30.dp)
+            .border(
+                width = if (focused) 1.5.dp else 0.dp,
+                color = if (focused) accent else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .semantics {
+                contentDescription = "Playback position"
+                stateDescription = "${fmt(position)} of ${fmt(duration)}"
+                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+                setProgress { target ->
+                    if (duration > 0f) {
+                        onSeek((target.coerceIn(0f, 1f) * duration).toLong())
+                        true
+                    } else false
+                }
+            }
+            .focusable()
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        onSeek((position - 10_000).coerceAtLeast(0))
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        val raw = position + 10_000
+                        onSeek(if (duration > 0) raw.coerceAtMost(duration) else raw)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        true
+                    }
+                    else -> false
+                }
+            }
             .onSizeChanged { trackWidth = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(duration) {
                 detectTapGestures { offset ->
@@ -1316,25 +1464,42 @@ private fun PlayerCircle(
     size: Int = 40,
     fill: Float = 0.22f,
     modifier: Modifier = Modifier,
+    label: String? = null,
     content: @Composable () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     Box(
         modifier
             .size(size.dp)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = fill))
-            .clickable(onClick = onClick),
+            .semantics {
+                if (label != null) contentDescription = label
+                role = Role.Button
+            }
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) { content() }
 }
 
 @Composable
 private fun ToolAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+            }
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(horizontal = 7.dp, vertical = 6.dp),
     ) {
         Icon(icon, null, tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(21.dp))
@@ -1354,7 +1519,16 @@ private fun PlayerError(message: String, onRetry: () -> Unit, onBack: () -> Unit
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.90f)),
+            .background(Color.Black.copy(alpha = 0.90f))
+            // Swallow taps so they cannot reach the gesture surface underneath
+            // and start a hidden seek/volume gesture while the error is shown.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -1396,7 +1570,7 @@ private fun PlayerError(message: String, onRetry: () -> Unit, onBack: () -> Unit
                     Modifier
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.10f))
-                        .clickable(onClick = onBack)
+                        .clickable(role = Role.Button, onClick = onBack)
                         .padding(horizontal = 22.dp, vertical = 12.dp)
                 ) {
                     Text("Go back", color = Color.White, style = MaterialTheme.typography.labelLarge)
@@ -1405,7 +1579,7 @@ private fun PlayerError(message: String, onRetry: () -> Unit, onBack: () -> Unit
                     Modifier
                         .clip(CircleShape)
                         .background(palette.accent)
-                        .clickable(onClick = onRetry)
+                        .clickable(role = Role.Button, onClick = onRetry)
                         .padding(horizontal = 22.dp, vertical = 12.dp)
                 ) {
                     Text(
@@ -1479,7 +1653,15 @@ private fun TrackPanel(
                 .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .background(MaterialTheme.colorScheme.surface)
                 .navigationBarsPadding()
-                .clickable { }
+                // Consume taps on the sheet so they do not dismiss it, without
+                // adding a fake unlabeled button to the accessibility tree.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    }
+                }
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Box(
@@ -1510,7 +1692,12 @@ private fun TrackPanel(
             ) {
                 when (sheet) {
                 Sheet.SPEED -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
                             val selected = speed == value
                             Box(
@@ -1520,7 +1707,11 @@ private fun TrackPanel(
                                         if (selected) palette.accent
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
-                                    .clickable { onSpeed(value) }
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.RadioButton,
+                                        onClick = { onSpeed(value) },
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text(
@@ -1653,11 +1844,19 @@ private fun TrackRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
+    val haptics = LocalHapticFeedback.current
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
             .padding(horizontal = 8.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

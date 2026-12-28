@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,7 @@ fun HomeScreen(
     vm: MainViewModel,
     prefs: Prefs,
     onOpen: (CatalogItem) -> Unit,
+    onPlayNow: (CatalogItem) -> Unit,
     onSearch: () -> Unit,
     onHistory: (HistoryEntry) -> Unit,
 ) {
@@ -175,7 +177,7 @@ fun HomeScreen(
             if (featured.isNotEmpty()) {
                 item {
                     Spacer(Modifier.height(22.dp))
-                    HeroCarousel(featured, onOpen)
+                    HeroCarousel(featured, onOpen, onPlayNow)
                 }
             }
 
@@ -396,8 +398,8 @@ private fun HomePagerFooter(vm: MainViewModel) {
                 color = palette.accent,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { vm.retryLoadMoreHome() }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .clickable(role = Role.Button) { vm.retryLoadMoreHome() }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
             )
         }
 
@@ -456,7 +458,7 @@ private fun SearchTeaser(onSearch: () -> Unit) {
             .clip(RoundedCornerShape(15.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
             .border(1.dp, MaterialTheme.colorScheme.border, RoundedCornerShape(15.dp))
-            .clickable(onClick = onSearch)
+            .clickable(role = Role.Button, onClick = onSearch)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -487,7 +489,11 @@ private fun SearchTeaser(onSearch: () -> Unit) {
 /* ------------------------------------------------------------------ */
 
 @Composable
-private fun HeroCarousel(items: List<CatalogItem>, onOpen: (CatalogItem) -> Unit) {
+private fun HeroCarousel(
+    items: List<CatalogItem>,
+    onOpen: (CatalogItem) -> Unit,
+    onPlayNow: (CatalogItem) -> Unit,
+) {
     val palette = LocalMoviyanPalette.current
     val pager = rememberPagerState(pageCount = { items.size })
 
@@ -512,7 +518,7 @@ private fun HeroCarousel(items: List<CatalogItem>, onOpen: (CatalogItem) -> Unit
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxWidth(),
         ) { page ->
-            HeroCard(items[page], onOpen)
+            HeroCard(items[page], onOpen, onPlayNow)
         }
         Spacer(Modifier.height(12.dp))
         Row(
@@ -547,7 +553,11 @@ private fun HeroCarousel(items: List<CatalogItem>, onOpen: (CatalogItem) -> Unit
 }
 
 @Composable
-private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
+private fun HeroCard(
+    item: CatalogItem,
+    onOpen: (CatalogItem) -> Unit,
+    onPlayNow: (CatalogItem) -> Unit,
+) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(26.dp)
     val blocked = LocalFamilyMode.current && AdultContent.isAdult(item)
@@ -662,7 +672,7 @@ private fun HeroCard(item: CatalogItem, onOpen: (CatalogItem) -> Unit) {
                 AccentButton(
                     "Play now",
                     Icons.Rounded.PlayArrow,
-                    onClick = { if (blocked) notice(item.title) else onOpen(item) },
+                    onClick = { if (blocked) notice(item.title) else onPlayNow(item) },
                 )
                 Spacer(Modifier.width(9.dp))
                 GhostButton(

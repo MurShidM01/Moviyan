@@ -1,11 +1,13 @@
 package com.aliedu.app.moviyan.data.local
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.aliedu.app.moviyan.data.model.MediaDetails
 import com.aliedu.app.moviyan.data.model.MediaId
@@ -82,6 +84,18 @@ object LocalVideos {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
             granted(context, Manifest.permission.READ_MEDIA_VIDEO)
         else -> granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    /**
+     * False once Android will no longer show the permission prompt ("don't
+     * ask again" / repeated denial), in which case the caller must send the
+     * viewer to app settings.
+     */
+    fun canRequestPermission(context: Context): Boolean {
+        val activity = context as? Activity ?: return true
+        return permissions().any { permission ->
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+        }
     }
 
     private fun granted(context: Context, permission: String): Boolean =

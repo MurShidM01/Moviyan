@@ -1,8 +1,11 @@
 package com.aliedu.app.moviyan.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -63,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +84,7 @@ import com.aliedu.app.moviyan.data.model.formatSize
 import com.aliedu.app.moviyan.data.prefs.HistoryEntry
 import com.aliedu.app.moviyan.ui.components.ConfirmDialog
 import com.aliedu.app.moviyan.ui.components.EmptyState
+import com.aliedu.app.moviyan.ui.components.ErrorState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.PosterCard
 import com.aliedu.app.moviyan.ui.components.Pressable
@@ -113,13 +118,34 @@ fun LibraryScreen(
 
     var hasVideoAccess by remember { mutableStateOf(LocalVideos.hasPermission(context)) }
     var askedOnce by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
+    var permissionPermanentlyDenied by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+
+    val openAppSettings = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        Unit
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        hasVideoAccess = LocalVideos.hasPermission(context)
-        if (hasVideoAccess) vm.loadLocalVideos(force = true)
+        val granted = LocalVideos.hasPermission(context)
+        hasVideoAccess = granted
+        permissionDenied = !granted
+        if (granted) {
+            permissionPermanentlyDenied = false
+            vm.loadLocalVideos(force = true)
+        } else if (!LocalVideos.canRequestPermission(context)) {
+            permissionPermanentlyDenied = true
+        }
     }
 
     LaunchedEffect(tab) {
@@ -143,8 +169,12 @@ fun LibraryScreen(
                 val granted = LocalVideos.hasPermission(context)
                 hasVideoAccess = granted
                 if (granted) {
+                    permissionDenied = false
+                    permissionPermanentlyDenied = false
                     if (vm.localVideos is Loadable.Ready) vm.loadLocalVideos(force = true)
                     else vm.loadLocalVideos()
+                } else if (permissionDenied && !LocalVideos.canRequestPermission(context)) {
+                    permissionPermanentlyDenied = true
                 }
             }
         }
@@ -172,6 +202,7 @@ fun LibraryScreen(
         if (openHistorySeries != null && openEpisodes.isEmpty()) openHistorySeries = null
     }
     if (openHistorySeries != null && openEpisodes.isNotEmpty()) {
+        BackHandler { openHistorySeries = null }
         HistorySeriesDetail(
             title = openEpisodes.first().details.title,
             poster = openEpisodes.first().details.poster,
@@ -182,11 +213,7 @@ fun LibraryScreen(
         return
     }
 
-    PullToRefreshBox(
-        isRefreshing = tab == 0 && vm.localRefreshing,
-        onRefresh = { if (tab == 0) vm.rescanLocalVideos() },
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    val listContent: @Composable () -> Unit = {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -238,7 +265,15 @@ fun LibraryScreen(
                 0 -> localSection(
                     state = localState,
                     hasAccess = hasVideoAccess,
-                    onAllow = { permissionLauncher.launch(LocalVideos.permissions()) },
+                    permanentDenied = permissionPermanentlyDenied,
+                    onAllow = {
+                        if (permissionPermanentlyDenied) {
+                            openAppSettings()
+                        } else {
+                            permissionLauncher.launch(LocalVideos.permissions())
+                        }
+                    },
+                    onRetry = { vm.loadLocalVideos(force = true) },
                     onPlay = onPlayLocal,
                 )
 
@@ -252,6 +287,17 @@ fun LibraryScreen(
                 )
             }
         }
+
+    }
+
+    if (tab == 0) {
+        PullToRefreshBox(
+            isRefreshing = vm.localRefreshing,
+            onRefresh = { vm.rescanLocalVideos() },
+            modifier = Modifier.fillMaxSize(),
+        ) { listContent() }
+    } else {
+        Box(Modifier.fillMaxSize()) { listContent() }
     }
 
     if (confirmClear) {
@@ -270,11 +316,13 @@ fun LibraryScreen(
 private fun LazyListScope.localSection(
     state: Loadable<List<LocalVideo>>,
     hasAccess: Boolean,
+    permanentDenied: Boolean,
     onAllow: () -> Unit,
+    onRetry: () -> Unit,
     onPlay: (LocalVideo) -> Unit,
 ) {
     if (!hasAccess) {
-        item { PermissionCard(onAllow) }
+        item { PermissionCard(permanentDenied = permanentDenied, onAllow = onAllow) }
         return
     }
     when (state) {
@@ -304,7 +352,11 @@ private fun LazyListScope.localSection(
         }
 
         is Loadable.Failed -> item {
-            EmptyState("Couldn't read your videos", state.message, Icons.Rounded.VideoLibrary)
+            ErrorState(
+                message = state.message,
+                title = "Couldn't read your videos",
+                onRetry = onRetry,
+            )
         }
 
         else -> item {
@@ -450,8 +502,8 @@ private fun HistorySeriesDetail(
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onBack)
-                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -617,7 +669,10 @@ private fun HistorySeriesCard(group: HistoryListItem.Series, onClick: () -> Unit
 }
 
 @Composable
-private fun PermissionCard(onAllow: () -> Unit) {
+private fun PermissionCard(
+    permanentDenied: Boolean,
+    onAllow: () -> Unit,
+) {
     val palette = LocalMoviyanPalette.current
     Column(
         Modifier
@@ -643,7 +698,11 @@ private fun PermissionCard(onAllow: () -> Unit) {
         Text("Play your own videos", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
-            "Allow access to the videos on this device and they will show up here, ready to play in Moviyan.",
+            if (permanentDenied) {
+                "Video access is turned off in system settings. Open Moviyan's app settings and allow videos to see them here."
+            } else {
+                "Allow access to the videos on this device and they will show up here, ready to play in Moviyan."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -653,11 +712,11 @@ private fun PermissionCard(onAllow: () -> Unit) {
             Modifier
                 .clip(CircleShape)
                 .background(palette.accent)
-                .clickable(onClick = onAllow)
+                .clickable(role = Role.Button, onClick = onAllow)
                 .padding(horizontal = 22.dp, vertical = 11.dp)
         ) {
             Text(
-                "Allow access",
+                if (permanentDenied) "Open settings" else "Allow access",
                 style = MaterialTheme.typography.labelLarge,
                 color = palette.onAccent,
                 fontWeight = FontWeight.Bold,

@@ -1,7 +1,9 @@
 package com.aliedu.app.moviyan.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,12 +78,14 @@ fun DownloadSheet(
     onDownloadEpisodes: (season: Int, episodes: List<Int>, qualities: Set<String>) -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
+    val haptics = LocalHapticFeedback.current
+    BackHandler(onBack = onDismiss)
     var chosenEpisodes by remember(season) { mutableStateOf(setOf(currentEpisode)) }
     // Keep the selection across a reload of the same title. Keying this on
     // `releases` reset the ticks whenever the source list was rebuilt, which
     // made the Download button fall back to "0 files" right after picking one.
     var chosenReleases by remember { mutableStateOf(emptySet<String>()) }
-    var chosenQualities by remember(releases) { mutableStateOf(emptySet<String>()) }
+    var chosenQualities by remember { mutableStateOf(emptySet<String>()) }
 
     val downloadable = remember(releases) { releases.filterNot { it.isStreamOnly } }
     val downloadableKeys = remember(downloadable) { downloadable.map { it.key }.toSet() }
@@ -97,6 +111,11 @@ fun DownloadSheet(
             }
     }
 
+    val qualityKeys = remember(qualities) { qualities.toSet() }
+    LaunchedEffect(qualityKeys) {
+        chosenQualities = chosenQualities.intersect(qualityKeys)
+    }
+
     val canConfirm = if (isSeries) chosenEpisodes.isNotEmpty() else chosenReleases.isNotEmpty()
 
     Box(
@@ -112,7 +131,15 @@ fun DownloadSheet(
                 .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .background(MaterialTheme.colorScheme.surface)
                 .navigationBarsPadding()
-                .clickable { }
+                // Swallow taps on the sheet body without adding a fake
+                // clickable button to the accessibility tree.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    }
+                }
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Box(
@@ -168,13 +195,22 @@ fun DownloadSheet(
                                         if (selected) palette.accent
                                         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                                     )
-                                    .clickable {
-                                        chosenEpisodes = if (selected) {
-                                            chosenEpisodes - number
-                                        } else {
-                                            chosenEpisodes + number
-                                        }
-                                    },
+                                    .semantics {
+                                        contentDescription = "Episode $number"
+                                        stateDescription = if (selected) "Selected" else "Not selected"
+                                    }
+                                    .toggleable(
+                                        value = selected,
+                                        role = Role.Checkbox,
+                                        onValueChange = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            chosenEpisodes = if (selected) {
+                                                chosenEpisodes - number
+                                            } else {
+                                                chosenEpisodes + number
+                                            }
+                                        },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -289,8 +325,10 @@ fun DownloadSheet(
                 },
                 icon = Icons.Rounded.Download,
                 loading = busy,
+                enabled = canConfirm && !busy,
                 onClick = {
                     if (!canConfirm || busy) return@AccentButton
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (isSeries) {
                         onDownloadEpisodes(season, chosenEpisodes.toList(), chosenQualities)
                     } else {
@@ -322,7 +360,7 @@ private fun SectionHeader(label: String, action: String?, onAction: () -> Unit) 
                 color = LocalMoviyanPalette.current.accent,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onAction)
+                    .clickable(role = Role.Button, onClick = onAction)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
@@ -338,7 +376,20 @@ private fun ReleaseRow(
 ) {
     val palette = LocalMoviyanPalette.current
     val shape = RoundedCornerShape(15.dp)
-    Pressable(onClick = onClick) {
+    Pressable(
+        onClick = onClick,
+        enabled = downloadable,
+        role = null,
+        modifier = Modifier.semantics {
+            if (downloadable) {
+                role = Role.Checkbox
+                toggleableState = ToggleableState(selected)
+                stateDescription = if (selected) "Selected" else "Not selected"
+            } else {
+                stateDescription = "Stream only, cannot download"
+            }
+        },
+    ) {
         Row(
             Modifier
                 .fillMaxWidth()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,7 +30,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +53,7 @@ import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.ProviderKind
 import com.aliedu.app.moviyan.ui.state.Loadable
 import com.aliedu.app.moviyan.ui.state.MainViewModel
-import com.aliedu.app.moviyan.ui.components.EmptyState
+import com.aliedu.app.moviyan.ui.components.ErrorState
 import com.aliedu.app.moviyan.ui.components.Eyebrow
 import com.aliedu.app.moviyan.ui.components.SkeletonBox
 import com.aliedu.app.moviyan.ui.components.PosterCard
@@ -127,13 +128,17 @@ fun SearchScreen(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
                 if (vm.searchQuery.isNotEmpty()) {
                     Box(
                         Modifier
-                            .size(22.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surface)
-                            .clickable { vm.updateQuery("") },
+                            .clickable(role = Role.Button) { vm.updateQuery("") },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Close, null, modifier = Modifier.size(13.dp))
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
                 }
             }
@@ -171,10 +176,10 @@ fun SearchScreen(vm: MainViewModel, onOpen: (CatalogItem) -> Unit) {
 
             is Loadable.Failed -> {
                 val offline = state.message == com.aliedu.app.moviyan.core.ErrorText.OFFLINE
-                EmptyState(
-                    title = if (offline) "You're offline" else "Nothing found",
+                ErrorState(
                     message = state.message,
-                    icon = if (offline) Icons.Rounded.CloudOff else Icons.Rounded.Search,
+                    title = if (offline) "You're offline" else "Nothing found",
+                    onRetry = { vm.submitQuery() },
                 )
             }
 
@@ -238,15 +243,19 @@ private fun IdleSuggestions(
                 Spacer(Modifier.width(6.dp))
                 Eyebrow("Recent")
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "Clear",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
+                Box(
+                    Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                         .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onClearRecents)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                        .clickable(role = Role.Button, onClick = onClearRecents),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Clear",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -273,7 +282,7 @@ private fun IdleSuggestions(
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                         .border(1.dp, MaterialTheme.colorScheme.border, RoundedCornerShape(14.dp))
-                        .clickable { onPick(label) }
+                        .clickable(role = Role.Button) { onPick(label) }
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

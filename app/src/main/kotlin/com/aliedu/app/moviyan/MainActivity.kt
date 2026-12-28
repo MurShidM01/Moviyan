@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,6 +75,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -259,6 +264,10 @@ private fun MoviyanRoot(vm: MainViewModel) {
                         vm.openDetails(item.id)
                         nav.navigate("details/${encodeKey(item.id.key)}")
                     },
+                    onPlayNow = { item ->
+                        vm.openDetails(item.id, autoPlay = true)
+                        nav.navigate("details/${encodeKey(item.id.key)}")
+                    },
                     onSearch = { nav.navigate("search") { launchSingleTop = true } },
                     onHistory = { entry ->
                         if (entry.details.id.provider == ProviderKind.LOCAL) {
@@ -430,7 +439,11 @@ private fun MoviyanBottomBar(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelect(tab.route) }
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { onSelect(tab.route) },
+                        )
                         .padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -451,7 +464,7 @@ private fun MoviyanBottomBar(
                         )
                         Icon(
                             tab.icon,
-                            contentDescription = tab.label,
+                            contentDescription = null,
                             tint = if (selected) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(19.dp),
                         )
@@ -526,40 +539,51 @@ private fun IntroSplash(vm: MainViewModel, onFinished: () -> Unit) {
     var online by remember { mutableStateOf(true) }
     var providerCount by remember { mutableIntStateOf(0) }
     var versionRevealed by remember { mutableStateOf(false) }
+    var skipped by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
-    // Five seconds minimum, then wait for the release probe so the splash never
-    // ends before the answer arrives. The ceiling keeps a dead connection from
-    // trapping anyone here.
+    // A short minimum, then wait for the release probe so the splash never ends
+    // before the answer arrives. A tap skips immediately; the probe keeps
+    // running and the update dialog still appears once it settles. The ceiling
+    // keeps a dead connection from trapping anyone here.
     LaunchedEffect(Unit) {
         started = true
         val began = System.currentTimeMillis()
-        val minimum = 5_000L
+        val minimum = 3_000L
         val ceiling = 12_000L
+
+        suspend fun waitPhase(ms: Long) {
+            val until = System.currentTimeMillis() + ms
+            while (!skipped && System.currentTimeMillis() < until) delay(50)
+        }
 
         phase = SplashPhase.CONNECTION
         online = Connectivity.isOnline(context)
-        delay(1_600)
+        waitPhase(1_400)
 
-        phase = SplashPhase.PROVIDERS
-        providerCount = vm.prefs.value.enabledProviders.size
-        delay(1_600)
+        if (!skipped) {
+            phase = SplashPhase.PROVIDERS
+            providerCount = vm.prefs.value.enabledProviders.size
+            waitPhase(1_200)
+        }
 
-        phase = SplashPhase.VERSION
-        val versionBegan = System.currentTimeMillis()
-        while (true) {
-            val elapsed = System.currentTimeMillis() - began
-            val state = vm.updateState
-            val settled = state !is UpdateState.Checking && state !is UpdateState.Idle
-            if (!versionRevealed && System.currentTimeMillis() - versionBegan >= 700) {
-                versionRevealed = true
+        if (!skipped) {
+            phase = SplashPhase.VERSION
+            val versionBegan = System.currentTimeMillis()
+            while (true) {
+                val elapsed = System.currentTimeMillis() - began
+                val state = vm.updateState
+                val settled = state !is UpdateState.Checking && state !is UpdateState.Idle
+                if (!versionRevealed && System.currentTimeMillis() - versionBegan >= 700) {
+                    versionRevealed = true
+                }
+                progress = (elapsed.toFloat() / minimum).coerceIn(0f, 0.97f)
+                if (skipped || (elapsed >= minimum && (settled || elapsed >= ceiling))) break
+                delay(80)
             }
-            progress = (elapsed.toFloat() / minimum).coerceIn(0f, 0.97f)
-            if (elapsed >= minimum && (settled || elapsed >= ceiling)) break
-            delay(80)
         }
         progress = 1f
-        delay(180)
+        delay(if (skipped) 40 else 180)
         visible = false
         onFinished()
     }
@@ -589,7 +613,8 @@ private fun IntroSplash(vm: MainViewModel, onFinished: () -> Unit) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(canvas),
+                .background(canvas)
+                .clickable(onClickLabel = "Skip intro") { skipped = true },
             contentAlignment = Alignment.Center,
         ) {
             Column(
