@@ -56,7 +56,6 @@ android {
         targetSdk = 36
         versionCode = buildStamp.toInt()
         versionName = buildVersionName
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -103,11 +102,19 @@ android {
         }
     }
 
+    val releaseSigning = signingConfigs.findByName("release")
+    if (releaseSigning == null) {
+        logger.warn(
+            "Moviyan: release signing is not configured — assembleRelease will produce an UNSIGNED APK. " +
+                "Provide signing.properties, MOVIYAN_* environment variables, or -Pmoviyan.release.* properties."
+        )
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release")
+            signingConfig = releaseSigning
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -160,6 +167,10 @@ android {
     }
 }
 
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.core:core-splashscreen:1.0.1")
@@ -205,6 +216,4 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
 }
