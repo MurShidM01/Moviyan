@@ -44,7 +44,8 @@ class MediaRepository(private val store: Store) {
     )
 
     fun provider(kind: ProviderKind): Provider =
-        all.first { it.kind == kind }
+        all.firstOrNull { it.kind == kind }
+            ?: error("No provider for ${kind.label}")
 
     fun providers(): List<Provider> = all
 
@@ -207,17 +208,32 @@ class MediaRepository(private val store: Store) {
         val s = if (details.isSeries) season else 0
         val e = if (details.isSeries) episode else 0
 
-        val found = targets.map { provider ->
+        val outcomes = targets.map { provider ->
             async {
-                runCatchingCancellable {
-                    val hits = provider.search(details.title, 1)
-                    val match = bestMatch(hits, details) ?: return@runCatchingCancellable emptyList()
-                    provider.releases(match.id.value, s, e)
-                }.getOrDefault(emptyList())
+                provider to runCatchingCancellable {
+                    var hits = provider.search(details.title, 1)
+                    var match = bestMatch(hits, details)
+                    // Some catalogues miss punctuation/year-tagged searches;
+                    // retry once with the bare title before giving up.
+                    val plain = com.aliedu.app.moviyan.core.Text.searchTitle(details.title)
+                    if (match == null && plain.isNotBlank() && plain != details.title) {
+                        hits = provider.search(plain, 1)
+                        match = bestMatch(hits, details)
+                    }
+                    val chosen = match ?: return@runCatchingCancellable emptyList()
+                    provider.releases(chosen.id.value, s, e)
+                }
             }
-        }.awaitAll().flatten()
+        }.awaitAll()
 
         currentCoroutineContext().ensureActive()
+
+        val found = mutableListOf<Release>()
+        val failures = mutableListOf<ProviderFailure>()
+        outcomes.forEach { (provider, result) ->
+            result.onSuccess { found += it }
+                .onFailure { failures += ProviderFailure(provider.kind, it.friendly()) }
+        }
 
         val releases = found
             .distinctBy { it.key }
@@ -227,7 +243,9 @@ class MediaRepository(private val store: Store) {
             releases = releases,
             subtitles = emptyList(),
             failures = if (releases.isEmpty()) {
-                listOf(ProviderFailure(ProviderKind.CINEMETA, "No enabled source has this title"))
+                failures.ifEmpty {
+                    listOf(ProviderFailure(ProviderKind.CINEMETA, "No enabled source has this title"))
+                }
             } else emptyList(),
         )
     }
