@@ -3,8 +3,10 @@ package com.aliedu.app.moviyan.data.provider
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.genreList
 import com.aliedu.app.moviyan.core.int
 import com.aliedu.app.moviyan.core.obj
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.Episode
@@ -66,6 +68,7 @@ class CircleFtpProvider : Provider {
             year = post.str("year") ?: (post as? kotlinx.serialization.json.JsonObject)?.get("year")
                 ?.let { runCatching { (it as JsonPrimitive).content }.getOrNull() },
             poster = image?.let { uploads + it.trimStart('/') },
+            genres = post.genreList(),
         )
     }
 
@@ -93,6 +96,7 @@ class CircleFtpProvider : Provider {
             description = json.str("metaData"),
             poster = image?.let { uploads + it.trimStart('/') },
             duration = json.str("watchTime"),
+            genres = json.genreList(),
             seasons = seasons,
         )
     }
@@ -192,12 +196,50 @@ class DhakaFlixProvider : Provider {
         val (base, path) = splitId(id)
         val name = path.trimEnd('/').split('/').lastOrNull()?.let { decode(it) } ?: "Unknown"
         val clean = cleanTitle(name)
+        // Look at the folder contents so a series directory gets a real
+        // season/episode grid instead of being treated as one movie.
+        val seasons = mutableListOf<Season>()
+        runCatchingCancellable {
+            val payload = fetchItems(base, path)
+            val map = sortedMapOf<Int, MutableMap<Int, Episode>>()
+            payload.array("items").forEach { item ->
+                val href = item.str("href") ?: return@forEach
+                val filename = decode(href.split('/').lastOrNull().orEmpty())
+                if (!isVideo(filename)) return@forEach
+                val (s, e) = Text.seasonEpisode(filename) ?: return@forEach
+                map.getOrPut(s) { sortedMapOf() }.putIfAbsent(e, Episode(s, e))
+            }
+            map.forEach { (s, eps) -> seasons += Season(s, eps.values.toList()) }
+        }
+        val isSeries = seasons.isNotEmpty() || Regex(
+            "(?i)\\bS\\d{1,2}(?:\\s*[-–]\\s*S?\\d{1,2})?\\b|season\\s*\\d|complete\\s+series",
+        ).containsMatchIn(name)
         return MediaDetails(
             id = MediaId(kind, id),
             title = clean.first,
-            type = MediaType.MOVIE,
+            type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
             year = clean.second,
+            seasons = seasons,
         )
+    }
+
+    private suspend fun fetchItems(base: String, path: String): JsonElement {
+        val apiHref = servers.firstOrNull { it.first == base }?.second ?: "/"
+        val body = buildJsonObject {
+            put("action", "get")
+            putJsonObject("items") {
+                put("href", path)
+                put("what", 1)
+            }
+        }.toString()
+        val resp = Net.postJson(base + apiHref, body, timeoutMs = BDIX_TIMEOUT_MS)
+        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+        return Net.json.parseToJsonElement(resp.body)
+    }
+
+    private fun isVideo(filename: String): Boolean {
+        val lower = filename.lowercase()
+        return listOf(".mkv", ".mp4", ".avi", ".webm", ".m4v", ".mov", ".ts").any { lower.endsWith(it) }
     }
 
     /**
@@ -234,33 +276,43 @@ class DhakaFlixProvider : Provider {
         }.filter { it.id.value != id }
     }
 
+    private data class FolderEntry(
+        val item: JsonElement,
+        val href: String,
+        val filename: String,
+        val parsed: Pair<Int, Int>?,
+    )
+
     override suspend fun releases(id: String, season: Int, episode: Int): List<Release> {
         val (base, path) = splitId(id)
-        val apiHref = servers.firstOrNull { it.first == base }?.second ?: "/"
-        val body = buildJsonObject {
-            put("action", "get")
-            putJsonObject("items") {
-                put("href", path)
-                put("what", 1)
-            }
-        }.toString()
-        val resp = Net.postJson(base + apiHref, body, timeoutMs = BDIX_TIMEOUT_MS)
-        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-        val payload = Net.json.parseToJsonElement(resp.body)
-        return payload.array("items").mapNotNull { item ->
+        val payload = fetchItems(base, path)
+
+        val entries = payload.array("items").mapNotNull { item ->
             val href = item.str("href") ?: return@mapNotNull null
             val filename = decode(href.split('/').lastOrNull().orEmpty())
-            val lower = filename.lowercase()
-            if (!listOf(".mkv", ".mp4", ".avi", ".webm").any { lower.endsWith(it) }) return@mapNotNull null
+            if (!isVideo(filename)) return@mapNotNull null
+            FolderEntry(item, href, filename, Text.seasonEpisode(filename))
+        }
+        // Series folders carry a season/episode in each filename. Restrict the
+        // list to the selected episode; movie folders have no SxxExx and keep
+        // every file as before.
+        val seriesEntries = entries.filter { it.parsed != null }
+        val selected = if (seriesEntries.isNotEmpty() && (season > 0 || episode > 0)) {
+            seriesEntries.filter { it.parsed == (season to episode) }
+        } else entries
+        return selected.map { entry ->
+            val (s, e) = entry.parsed ?: (null to null)
             Release(
                 provider = kind,
-                filename = filename,
-                quality = Text.quality(filename) ?: "HD",
-                codec = Text.codec(filename),
-                language = Text.language(filename),
-                sizeBytes = (item as? kotlinx.serialization.json.JsonObject)?.get("size")
+                filename = entry.filename,
+                quality = Text.quality(entry.filename) ?: "HD",
+                codec = Text.codec(entry.filename),
+                language = Text.language(entry.filename),
+                season = s,
+                episode = e,
+                sizeBytes = (entry.item as? kotlinx.serialization.json.JsonObject)?.get("size")
                     ?.let { runCatching { (it as JsonPrimitive).content.toLong() }.getOrNull() },
-                mirrors = listOf(SourceMirror("DhakaFlix", base + href, direct = true)),
+                mirrors = listOf(SourceMirror("DhakaFlix", base + entry.href, direct = true)),
             )
         }
     }

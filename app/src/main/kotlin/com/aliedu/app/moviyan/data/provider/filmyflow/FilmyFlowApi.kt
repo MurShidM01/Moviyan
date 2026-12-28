@@ -1,10 +1,12 @@
 package com.aliedu.app.moviyan.data.provider.filmyflow
 
+import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.bool
 import com.aliedu.app.moviyan.core.double
+import com.aliedu.app.moviyan.core.genreList
 import com.aliedu.app.moviyan.core.int
 import com.aliedu.app.moviyan.core.long
 import com.aliedu.app.moviyan.core.obj
@@ -80,6 +82,7 @@ class FilmyFlowApi {
             backdrop = backdrop,
             seasonCount = s.int("season"),
             rating = rating,
+            genres = s.genreList(),
         )
     }
 
@@ -163,11 +166,7 @@ class FilmyFlowApi {
         val duration = (subject.long("duration") ?: rawSubject.long("duration"))
             ?.takeIf { it > 0 }
             ?.let { "${it / 60}m" }
-        val genres = (subject.str("genre") ?: rawSubject.str("genre"))
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
+        val genres = subject.genreList().ifEmpty { rawSubject.genreList() }
         val cast = payload.array("cast").mapNotNull { it.str("name") }.take(8)
         val trailer = rawSubject.obj("trailer")?.let { trailer ->
             trailer.obj("videoAddress")?.str("url") ?: trailer.obj("VideoAddress")?.str("url")
@@ -223,12 +222,6 @@ class FilmyFlowApi {
         return current.str("lanCode")?.uppercase()?.takeIf { it.isNotBlank() }
     }
 
-    private fun isPreviewStream(url: String, duration: Long, runtimeSeconds: Long): Boolean {
-        val path = url.substringBefore('?').lowercase()
-        if (path.contains("/preview/")) return true
-        return runtimeSeconds > 1800 && duration > 0 && duration < runtimeSeconds * 0.6
-    }
-
     private fun parseResolution(value: String?): Int? =
         value?.trim()?.removeSuffix("p")?.removeSuffix("P")?.toIntOrNull()?.takeIf { it > 0 }
 
@@ -244,25 +237,31 @@ class FilmyFlowApi {
             val subject = detailPayload.obj("subject")
             val rawSubject = detailPayload.obj("raw")?.obj("data")?.obj("subject") ?: subject
             title = subject?.str("title") ?: rawSubject?.str("title") ?: title
-            runtime = (subject?.long("duration") ?: 0L).takeIf { it > 0 }
-                ?: (rawSubject?.long("duration") ?: 0L)
+            runtime = MediaUrls.runtimeSeconds(subject?.str("duration") ?: rawSubject?.str("duration"))
             language = subjectLanguage(detailPayload, sid)
         }
 
         val out = mutableListOf<Release>()
+        var playResponseOk = false
+        var playError: Throwable? = null
         runCatchingCancellable {
             val play = get("/play?subjectId=${enc(sid)}&detailPath=${enc(detailPath)}&se=$season&ep=$episode")
+            playResponseOk = true
             play.array("streams").forEach { stream ->
                 val format = stream.str("format") ?: "MP4"
                 if (!format.equals("MP4", true)) return@forEach
                 if (stream.bool("vipLocked") == true) return@forEach
                 if (stream.bool("playable") == false) return@forEach
-                val url = stream.str("url") ?: return@forEach
-                if (!url.startsWith("http")) return@forEach
+                val rawUrl = stream.str("url") ?: return@forEach
                 val duration = stream.long("duration") ?: 0L
-                if (isPreviewStream(url, duration, runtime)) return@forEach
+                // Newer entries answer with a ~20s preview clip on the shared
+                // aoneroom CDN. It is not the film, so skip it and let the
+                // MovieBox fallback find the real resource.
+                if (MediaUrls.isPreviewClip(rawUrl, duration, runtime)) return@forEach
+                val url = MediaUrls.directMedia(rawUrl) ?: return@forEach
                 val res = parseResolution(stream.str("resolutions")?.substringBefore(','))
                     ?: parseResolution(Text.resolutionFromLink(url))
+                    ?: parseResolution(Text.quality(url)?.removeSuffix("p"))
                     ?: 1080
                 val codec = stream.str("codecName") ?: stream.str("codec") ?: "h264"
                 val size = stream.str("size")?.toLongOrNull() ?: stream.long("size")
@@ -290,7 +289,7 @@ class FilmyFlowApi {
                     )
                 )
             }
-        }
+        }.onFailure { playError = it }
 
         val seen = mutableSetOf<String>()
         val unique = out.filter { release ->
@@ -302,9 +301,15 @@ class FilmyFlowApi {
         // DASH-only titles: FilmyFlow signs its DASH cookie on the server, so
         // the CDN rejects it from the device. Resolve the same subject through
         // the direct MovieBox API, which signs the cookie for this device.
-        return runCatchingCancellable { movieBox.releases(sid, season, episode) }
-            .getOrDefault(emptyList())
+        val fallback = runCatchingCancellable { movieBox.releases(sid, season, episode) }
+        val fromMovieBox = fallback.getOrDefault(emptyList())
             .map { it.copy(provider = ProviderKind.FILMYFLOW) }
+        if (fromMovieBox.isNotEmpty()) return fromMovieBox
+
+        // If FilmyFlow failed and its fallback failed too, surface the error
+        // instead of an empty "no sources" result.
+        if (!playResponseOk && playError != null && fallback.isFailure) throw playError!!
+        return emptyList()
     }
 
     suspend fun subtitles(id: String, resourceId: String, isDash: Boolean): List<Subtitle> {

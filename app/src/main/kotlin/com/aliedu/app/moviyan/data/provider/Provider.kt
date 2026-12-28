@@ -1,5 +1,8 @@
 package com.aliedu.app.moviyan.data.provider
 
+import com.aliedu.app.moviyan.core.MediaUrls
+import com.aliedu.app.moviyan.core.Probe
+import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.Header
 import com.aliedu.app.moviyan.data.model.HomeRow
@@ -74,6 +77,38 @@ interface Provider {
 
 fun headersOf(vararg pairs: Pair<String, String>): List<Header> =
     pairs.map { Header(it.first, it.second) }
+
+/**
+ * Picks the first mirror that answers a header-only range probe so a dead
+ * mirror does not stop playback when the same release has a working one.
+ * The first syntactically valid mirror is kept as a fallback for cases where
+ * the network stack cannot run a probe (for example a CDN blocking ranged
+ * requests while still serving the media to ExoPlayer).
+ */
+internal suspend fun resolvePlayableMirrors(
+    release: Release,
+    prober: suspend (String, Map<String, String>) -> Probe?,
+): PlaybackSource? {
+    var fallback: PlaybackSource? = null
+    for (mirror in release.mirrors) {
+        val url = MediaUrls.validHttp(mirror.url) ?: continue
+        val headers = mirror.headers
+        val source = PlaybackSource(
+            url = url,
+            headers = headers,
+            label = mirror.label,
+            mimeHint = MediaUrls.mimeHint(url),
+        )
+        if (fallback == null) fallback = source
+        val headerMap = headers.associate { it.name to it.value }
+        val probe = runCatchingCancellable { prober(url, headerMap) }.getOrNull() ?: continue
+        if (probe.code !in 200..399) continue
+        val contentType = probe.header("Content-Type")
+        if (contentType?.contains("text/html", ignoreCase = true) == true) continue
+        return source.copy(mimeHint = MediaUrls.mimeHint(url, contentType))
+    }
+    return fallback
+}
 
 fun JsonObject.headerMap(key: String): List<Header> {
     val value = this[key] ?: return emptyList()

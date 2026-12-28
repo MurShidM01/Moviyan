@@ -1,8 +1,11 @@
 package com.aliedu.app.moviyan.data.provider
 
+import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
+import com.aliedu.app.moviyan.core.isLocalOrPrivateHost
 import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.genreList
 import com.aliedu.app.moviyan.core.int
 import com.aliedu.app.moviyan.core.obj
 import com.aliedu.app.moviyan.core.runCatchingCancellable
@@ -44,6 +47,7 @@ class DramachiProvider : Provider {
                 type = if (isMovie) MediaType.MOVIE else MediaType.SERIES,
                 year = item.str("year"),
                 poster = item.str("thumb")?.takeIf { it.isNotBlank() }?.let { imageBase + it.trim() },
+                genres = item.genreList(),
             )
         }
     }
@@ -110,7 +114,7 @@ class DramachiProvider : Provider {
             director = album.str("director"),
             stars = stars.takeIf { it.isNotEmpty() }?.joinToString(", "),
             poster = album.str("thumb")?.takeIf { it.isNotBlank() }?.let { imageBase + it.trim() },
-            genres = album.str("genres")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
+            genres = album.genreList(),
             seasons = seasons,
             dubs = orderedDubs,
         )
@@ -142,49 +146,51 @@ class DramachiProvider : Provider {
         val episodes = fetchEpisodes(titleId, rip)
         if (episodes.isEmpty()) return emptyList()
 
-        val matched = when {
-            season == 0 && episode == 0 -> episodes
-            else -> {
-                val exact = episodes.filter { parseEpisodeNumber(it.str("f_title").orEmpty()) == episode }
-                if (exact.isNotEmpty()) exact
-                else if (episode in 1..episodes.size) listOf(episodes[episode - 1])
-                else emptyList()
-            }
-        }
+        val matched = matchEpisodes(episodes, season, episode)
 
-        return coroutineScope {
-            matched.filter { !it.str("fid").isNullOrBlank() && !it.str("disk").isNullOrBlank() }
-                .map { ep ->
-                    async {
-                        runCatchingCancellable {
-                            val fid = ep.str("fid") ?: return@runCatchingCancellable null
-                            val disk = ep.str("disk") ?: return@runCatchingCancellable null
-                            val (url, filename) = fileStream(fid, disk)
-                            Release(
-                                provider = kind,
-                                filename = filename,
-                                quality = Text.quality(ep.str("quality") ?: filename),
-                                sizeBytes = Text.parseSize(ep.str("size")),
-                                season = season.takeIf { it > 0 },
-                                episode = episode.takeIf { it > 0 },
-                                mirrors = listOf(SourceMirror("Dramachi CDN", url, direct = true)),
-                                resourceId = ep.str("fid"),
-                            )
-                        }.getOrNull()
+        val candidates = matched.filter { !it.str("fid").isNullOrBlank() && !it.str("disk").isNullOrBlank() }
+        val results = coroutineScope {
+            candidates.map { ep ->
+                async {
+                    runCatchingCancellable {
+                        val fid = ep.str("fid") ?: error("Missing fid")
+                        val disk = ep.str("disk") ?: error("Missing disk")
+                        val (url, filename) = fileStream(fid, disk)
+                        Release(
+                            provider = kind,
+                            filename = filename,
+                            quality = Text.quality(ep.str("quality") ?: filename),
+                            sizeBytes = Text.parseSize(ep.str("size")),
+                            season = season.takeIf { it > 0 },
+                            episode = episode.takeIf { it > 0 },
+                            mirrors = listOf(SourceMirror("Dramachi CDN", url, direct = true)),
+                            resourceId = ep.str("fid"),
+                        )
                     }
-                }.awaitAll().filterNotNull()
-                .sortedByDescending { it.resolution }
+                }
+            }.awaitAll()
         }
+        val releases = results.mapNotNull { it.getOrNull() }.sortedByDescending { it.resolution }
+        if (releases.isEmpty() && candidates.isNotEmpty()) {
+            results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+        }
+        return releases
     }
 
     private suspend fun fileStream(fid: String, disk: String): Pair<String, String> {
         val url = "$base?interface=getFile&fid=${enc(fid)}&findex=${enc(disk)}"
         val payload = Net.json.parseToJsonElement(Net.getText(url))
-        val host = payload.obj("hostInfo")?.str("host")?.trimEnd('/') ?: error("Missing host")
+        val host = payload.obj("hostInfo")?.str("host")?.trim()?.trimEnd('/') ?: error("Missing host")
+        val cleanHost = host.removePrefix("https://").removePrefix("http://").substringBefore('/')
+        if (cleanHost.isBlank() || isLocalOrPrivateHost(cleanHost)) error("Invalid file host")
         val file = payload.array("fileInfo").firstOrNull() ?: error("Missing file info")
-        val raw = file.str("url")?.trimStart('/') ?: error("Missing file url")
+        val raw = file.str("url")?.trim() ?: error("Missing file url")
         val name = file.str("filename") ?: file.str("f_title") ?: "$fid.mkv"
-        return "https://$host/cdn/$raw" to name
+        val streamUrl = when {
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            else -> "https://$cleanHost/cdn/${raw.trimStart('/')}"
+        }
+        return (MediaUrls.validHttp(streamUrl) ?: error("Invalid file url")) to name
     }
 
     private fun priority(language: String): Int {
@@ -203,7 +209,26 @@ class DramachiProvider : Provider {
         return lower.removePrefix("season").trim().takeWhile { it.isDigit() }.toIntOrNull()
     }
 
-    private fun parseEpisodeNumber(title: String): Int? {
+    internal fun matchEpisodes(
+        episodes: List<JsonElement>,
+        season: Int,
+        episode: Int,
+    ): List<JsonElement> = when {
+        season == 0 && episode == 0 -> episodes
+        else -> {
+            val exact = episodes.filter { ep ->
+                val title = ep.str("f_title").orEmpty()
+                val parsedSeason = Text.seasonEpisode(title)?.first
+                val number = parseEpisodeNumber(title)
+                (parsedSeason == null || parsedSeason == season) && number == episode
+            }
+            if (exact.isNotEmpty()) exact
+            else if (episode in 1..episodes.size) listOf(episodes[episode - 1])
+            else emptyList()
+        }
+    }
+
+    internal fun parseEpisodeNumber(title: String): Int? {
         val cleaned = cleanEpisodeTitle(title)
         val upper = cleaned.uppercase()
         for (prefix in listOf("EPISODE", "EP.", "EP", "E")) {
@@ -222,9 +247,9 @@ class DramachiProvider : Provider {
         return cleaned.split(Regex("\\s+")).lastOrNull()?.toIntOrNull()
     }
 
-    private fun cleanEpisodeTitle(raw: String): String {
+    internal fun cleanEpisodeTitle(raw: String): String {
         var title = raw.trim()
-        listOf(" 720p", " 1080p", " 540p", " 480p", " 360p", " DUB", " hi DUB", " ENG Subbed Full").forEach {
+        listOf(" 720p", " 1080p", " 540p", " 480p", " 360p", " ENG Subbed Full", " hi DUB", " DUB").forEach {
             if (title.endsWith(it)) title = title.removeSuffix(it)
         }
         return title

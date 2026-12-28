@@ -3,6 +3,8 @@ package com.aliedu.app.moviyan.data.provider
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.genreList
+import com.aliedu.app.moviyan.core.isLocalOrPrivateHost
 import com.aliedu.app.moviyan.core.obj
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
@@ -38,6 +40,7 @@ class StremioProvider : Provider {
         url = url.substringBefore('?').substringBefore('#')
         if (!url.endsWith("/manifest.json")) url = url.trimEnd('/') + "/manifest.json"
         val parsed = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: error("Invalid add-on URL")
+        if (isLocalOrPrivateHost(parsed.host)) error("Local or private add-on hosts are blocked")
         return parsed.toString().removeSuffix("/manifest.json")
     }
 
@@ -141,6 +144,7 @@ class StremioProvider : Provider {
                 year = Text.year(meta.str("releaseInfo") ?: meta.str("year")),
                 poster = meta.str("poster") ?: meta.str("cover"),
                 rating = meta.str("imdbRating"),
+                genres = meta.genreList(),
             )
         }
     }
@@ -156,8 +160,7 @@ class StremioProvider : Provider {
         }.groupBy { it.first }.toSortedMap().map { (s, eps) ->
             Season(s, eps.sortedBy { it.second }.map { Episode(s, it.second, it.third) })
         }
-        val genres = meta.array("genres").mapNotNull { runCatching { (it as kotlinx.serialization.json.JsonPrimitive).content }.getOrNull() }
-            .ifEmpty { meta.str("genre")?.split(',')?.map { it.trim() }.orEmpty() }
+        val genres = meta.genreList()
         val runtime = meta.str("runtime")
 
         return MediaDetails(
@@ -184,10 +187,11 @@ class StremioProvider : Provider {
         episode: Int,
         isSeries: Boolean,
     ): Release? {
-        val url = stream.str("url")?.trim()?.toHttpUrlOrNull()
+        val parsedUrl = stream.str("url")?.trim()?.toHttpUrlOrNull()
             ?.takeIf { it.scheme == "https" || it.scheme == "http" }
-            ?.toString()
             ?: return null
+        if (isLocalOrPrivateHost(parsedUrl.host)) return null
+        val url = parsedUrl.toString()
         val name = stream.str("name").orEmpty()
         val title = stream.str("title").orEmpty()
         val description = stream.str("description").orEmpty()

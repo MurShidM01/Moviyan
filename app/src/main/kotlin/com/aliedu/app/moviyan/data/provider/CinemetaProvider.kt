@@ -3,6 +3,7 @@ package com.aliedu.app.moviyan.data.provider
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.array
+import com.aliedu.app.moviyan.core.genreList
 import com.aliedu.app.moviyan.core.obj
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.core.str
@@ -93,7 +94,7 @@ class CinemetaProvider : Provider {
             stars = names(meta, "cast"),
             poster = upgradePoster(meta.str("poster")),
             duration = meta.str("runtime"),
-            genres = meta.array("genre").mapNotNull { it.strOrNull() },
+            genres = meta.genreList(),
             seasons = seasons,
         )
     }
@@ -171,6 +172,7 @@ class CinemetaProvider : Provider {
                 poster = upgradePoster(meta.str("poster")),
                 backdrop = meta.str("background"),
                 rating = meta.str("imdbRating"),
+                genres = meta.genreList(),
             )
         }.filter { it.title.isNotBlank() }
 

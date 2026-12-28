@@ -2,7 +2,10 @@ package com.aliedu.app.moviyan.data.provider
 
 import android.util.Base64
 import com.aliedu.app.moviyan.core.CronetNet
+import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.core.Net
+import com.aliedu.app.moviyan.core.Probe
+import com.aliedu.app.moviyan.core.isLocalOrPrivateHost
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.model.CatalogItem
@@ -24,7 +27,11 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
-class FourKHdHubProvider : Provider {
+class FourKHdHubProvider(
+    private val prober: suspend (String, Map<String, String>) -> Probe? = { url, headers ->
+        CronetNet.probeResponse(url, headers)
+    },
+) : Provider {
     override val kind = ProviderKind.FOURKHDHUB
     private val base = "https://4khdhub.one"
 
@@ -56,8 +63,12 @@ class FourKHdHubProvider : Provider {
     }
 
     private suspend fun fetch(url: String): Document {
-        val html = Net.getText(url)
-        return Jsoup.parse(html, url)
+        val result = Net.get(url)
+        val html = result.bodyOrThrow()
+        // The .one domain redirects to .lol; parse against the final URL so
+        // relative download links resolve to the live host.
+        val finalUrl = result.finalUrl.ifBlank { url }
+        return Jsoup.parse(html, finalUrl)
     }
 
     override suspend fun details(id: String): MediaDetails = withContext(Dispatchers.IO) {
@@ -91,12 +102,32 @@ class FourKHdHubProvider : Provider {
         )
     }
 
-    private fun parseSeasons(doc: Document): List<Season> {
+    internal fun parseSeasons(doc: Document): List<Season> {
         val map = sortedMapOf<Int, MutableMap<Int, Episode>>()
         doc.select("#episodes .episode-download-item").forEach { item ->
             val filename = item.selectFirst(".episode-file-title")?.text().orEmpty()
             val (s, e) = Text.seasonEpisode(filename) ?: return@forEach
             map.getOrPut(s) { sortedMapOf() }.putIfAbsent(e, Episode(s, e))
+        }
+        // Some series pages group downloads per season without per-file
+        // titles. Fall back to the season header and its episode badge so the
+        // episode picker still lists the season instead of showing nothing.
+        if (map.isEmpty()) {
+            doc.select("#episodes .episode-item").forEach { item ->
+                val header = item.selectFirst(".episode-header, .episode-title")?.text().orEmpty()
+                val season = Regex("S(\\d{1,2})", RegexOption.IGNORE_CASE)
+                    .find(header)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return@forEach
+                val listed = item.select(".episode-download-item .badge-psa")
+                    .mapNotNull { badge ->
+                        Regex("(\\d{1,3})").find(badge.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    }
+                    .distinct()
+                val numbers = listed.ifEmpty { listOf(Text.episodeNumber(header) ?: 1) }
+                numbers.forEach { episode ->
+                    map.getOrPut(season) { sortedMapOf() }
+                        .putIfAbsent(episode, Episode(season, episode))
+                }
+            }
         }
         return map.map { (number, eps) -> Season(number, eps.values.toList()) }
     }
@@ -110,7 +141,10 @@ class FourKHdHubProvider : Provider {
 
     override suspend fun releases(id: String, season: Int, episode: Int): List<Release> =
         withContext(Dispatchers.IO) {
-            val doc = fetch(id)
+            parseReleases(fetch(id), season, episode)
+        }
+
+    internal fun parseReleases(doc: Document, season: Int, episode: Int): List<Release> {
             val itemSelector = if (season > 0) "#episodes .episode-download-item" else ".download-item"
             val titleSelector = if (season > 0) ".episode-file-title" else ".file-title"
             val pageLanguage = metadata(doc, "Audios:")?.let { Text.language(it) }
@@ -123,12 +157,15 @@ class FourKHdHubProvider : Provider {
                 if (season > 0 && parsed != (season to episode)) return@forEach
                 val mirrors = item.select("a[href]").mapNotNull { link ->
                     val href = link.absUrl("href").ifBlank { link.attr("href") }
-                    if (!href.startsWith("https://") || href.contains("logout")) return@mapNotNull null
+                    val valid = MediaUrls.validHttp(href) ?: return@mapNotNull null
+                    if (!valid.startsWith("https://") || valid.contains("logout")) return@mapNotNull null
+                    val host = runCatching { java.net.URI(valid).host.orEmpty() }.getOrDefault("")
+                    if (isLocalOrPrivateHost(host)) return@mapNotNull null
                     SourceMirror(
                         label = link.text().ifBlank { "Source" },
-                        url = href,
-                        direct = !href.contains("hubcloud.") && !href.contains("hubdrive.") &&
-                            !href.contains("greenmotors.") && !href.contains("greenmountmotors."),
+                        url = valid,
+                        direct = !valid.contains("hubcloud.") && !valid.contains("hubdrive.") &&
+                            !valid.contains("greenmotors.") && !valid.contains("greenmountmotors."),
                     )
                 }
                 if (mirrors.isEmpty()) return@forEach
@@ -152,10 +189,10 @@ class FourKHdHubProvider : Provider {
                 mirrors.forEach { m -> if (merged.none { it.url == m.url }) merged += m }
                 grouped[key] = existing.copy(mirrors = merged)
             }
-            grouped.values.sortedWith(
-                compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes }
-            )
-        }
+        return grouped.values.sortedWith(
+            compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes }
+        )
+    }
 
     private fun isArchive(name: String): Boolean {
         val lower = name.lowercase()
@@ -175,14 +212,18 @@ class FourKHdHubProvider : Provider {
                 }
             }.getOrDefault(emptyList())
 
-            for ((candidate, label) in candidates.sortedBy { score(it.first) }) {
+            for ((rawCandidate, label) in candidates.sortedBy { score(it.first) }) {
+                // Every branch — including direct third-party links that did
+                // not pass through a hub-* resolver — must clear the guard
+                // before any network I/O.
+                val candidate = validateUrl(rawCandidate) ?: continue
                 val headers = mirror.headers.toMutableList()
                 if (headers.none { it.name.equals("Referer", true) }) headers += Header("Referer", referer)
                 if (headers.none { it.name.equals("User-Agent", true) }) headers += Header("User-Agent", Net.BROWSER_UA)
                 val headerMap = headers.associate { it.name to it.value }
                 // Never pull the body here: a ranged probe answers with headers
                 // only, so resolving a 2 GB mirror no longer downloads the film.
-                val probe = runCatchingCancellable { CronetNet.probeResponse(candidate, headerMap) }.getOrNull()
+                val probe = runCatchingCancellable { prober(candidate, headerMap) }.getOrNull()
                 if (probe != null && probe.code in 200..399) {
                     return@withContext PlaybackSource(
                         url = candidate,
@@ -198,8 +239,13 @@ class FourKHdHubProvider : Provider {
 
     private suspend fun resolveHubDrive(url: String): List<Pair<String, String>> {
         val html = Net.getText(url)
-        val hubcloud = Regex("https://[^\"'\\s]+hubcloud[^\"'\\s]*")
-            .find(html)?.value ?: return emptyList()
+        val hubcloud = Regex("https://[^\"'\\s<>\\\\]+hubcloud[^\"'\\s<>\\\\]*")
+            .findAll(html)
+            .map { it.value.trimEnd(')', ',', ';') }
+            .firstOrNull { it.contains("/drive/") || it.contains("hubcloud.php") || it.contains("gamerxyt") }
+            ?: Regex("https://[^\"'\\s<>\\\\]+hubcloud[^\"'\\s<>\\\\]*")
+                .find(html)?.value?.trimEnd(')', ',', ';')
+            ?: return emptyList()
         return resolveHubCloud(hubcloud)
     }
 
@@ -278,31 +324,38 @@ class FourKHdHubProvider : Provider {
     }.joinToString("")
 
     private suspend fun resolveHubCloud(driveUrl: String): List<Pair<String, String>> {
-        val drive = Jsoup.parse(Net.getText(driveUrl), driveUrl)
-        val resolverUrl = drive.select(
+        val driveResult = Net.get(driveUrl)
+        val drive = Jsoup.parse(driveResult.bodyOrThrow(), driveResult.finalUrl.ifBlank { driveUrl })
+        val resolverUrls = drive.select(
             "a#download, a.btn-primary, a.btn-success, a.btn[href*=/download/], " +
                 "a[href*=/download/], a[href*=gamerxyt.com], a[href*=hubcloud.php]"
-        ).mapNotNull { it.absUrl("href").ifBlank { it.attr("href") } }
-            .firstOrNull { it.startsWith("https://") }
-            ?: return emptyList()
+        ).mapNotNull { link ->
+            val raw = link.absUrl("href").ifBlank { link.attr("href") }
+            MediaUrls.validHttp(raw)?.takeIf { it.startsWith("https://") }
+        }.distinct().take(3)
 
-        val html = Net.getText(resolverUrl)
-        val doc = Jsoup.parse(html, resolverUrl)
-        val candidates = linkedSetOf<Pair<String, String>>()
+        // A hubcloud page can carry more than one resolver button; try each
+        // until one yields a direct candidate instead of giving up on the first.
+        for (resolverUrl in resolverUrls) {
+            val html = Net.getText(resolverUrl)
+            val doc = Jsoup.parse(html, resolverUrl)
+            val candidates = linkedSetOf<Pair<String, String>>()
 
-        pixeldrainFromScript(html).forEach { candidates += it to "PixelDrain" }
+            pixeldrainFromScript(html).forEach { candidates += it to "PixelDrain" }
 
-        doc.select("a[href]").forEach { link ->
-            val href = link.absUrl("href").ifBlank { link.attr("href") }
-            unwrapWatchOnline(href)?.let { unwrapped ->
-                validateUrl(unwrapped)?.let { candidates += it to "Watch Online" }
-            } ?: run {
-                validateUrl(href)?.let { valid ->
-                    candidates += (pixelDrainApi(valid) ?: valid) to link.text().ifBlank { "Source" }
+            doc.select("a[href]").forEach { link ->
+                val href = link.absUrl("href").ifBlank { link.attr("href") }
+                unwrapWatchOnline(href)?.let { unwrapped ->
+                    validateUrl(unwrapped)?.let { candidates += it to "Watch Online" }
+                } ?: run {
+                    validateUrl(href)?.let { valid ->
+                        candidates += (pixelDrainApi(valid) ?: valid) to link.text().ifBlank { "Source" }
+                    }
                 }
             }
+            if (candidates.isNotEmpty()) return candidates.toList()
         }
-        return candidates.toList()
+        return emptyList()
     }
 
     private fun unwrapWatchOnline(href: String): String? {
@@ -326,19 +379,10 @@ class FourKHdHubProvider : Provider {
         return "https://pixeldrain.com/api/file/$id?download"
     }
 
-    private fun validateUrl(raw: String): String? {
+    internal fun validateUrl(raw: String): String? {
         val parsed = raw.trim().toHttpUrlOrNull() ?: return null
         if (parsed.scheme != "https" && parsed.scheme != "http") return null
-        val host = parsed.host.lowercase().trim('[', ']')
-        if (host == "localhost" || host == "::1" || host == "0.0.0.0" || host.endsWith(".local")) return null
-        val parts = host.split('.').mapNotNull { it.toIntOrNull() }
-        if (parts.size == 4) {
-            val (a, b) = parts[0] to parts[1]
-            if (a == 10 || a == 127 || a == 0) return null
-            if (a == 169 && b == 254) return null
-            if (a == 192 && b == 168) return null
-            if (a == 172 && b in 16..31) return null
-        }
+        if (isLocalOrPrivateHost(parsed.host)) return null
         val url = parsed.toString()
         val lower = url.lowercase()
         if (lower.contains(".zip") || lower.contains(".rar") || lower.contains("login.php")) return null
