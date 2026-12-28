@@ -37,7 +37,17 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundSafely()
+        if (!startForegroundSafely()) {
+            // Android 15+ can reject the dataSync foreground promotion after
+            // its 6 h/24 h quota. Staying alive without entering foreground
+            // makes the system throw RemoteServiceException, so stop cleanly
+            // and leave rows paused instead.
+            runCatching {
+                (application as MoviyanApplication).container.downloads.pauseAll()
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!loopStarted) {
             loopStarted = true
             scope.launch { watchDownloads() }
@@ -45,7 +55,7 @@ class DownloadService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundSafely() {
+    private fun startForegroundSafely(): Boolean {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Moviyan")
@@ -54,7 +64,7 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
-        runCatching {
+        return runCatching {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
@@ -62,7 +72,7 @@ class DownloadService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
             )
-        }
+        }.isSuccess
     }
 
     private suspend fun watchDownloads() {

@@ -35,6 +35,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
@@ -81,6 +83,9 @@ class DownloadEngine(
 ) {
     private val live = MutableStateFlow<Map<String, Live>>(emptyMap())
     private val jobs = ConcurrentHashMap<String, Job>()
+    // Batch episode downloads should not saturate the Cronet download pool or
+    // the disk: at most three files transfer at once, the rest stay QUEUED.
+    private val activeDownloads = Semaphore(3)
 
     val items: StateFlow<List<DownloadItem>> =
         combine(dao.observe(), live) { rows, runtime ->
@@ -225,7 +230,14 @@ class DownloadEngine(
     fun retry(id: String) = resume(id)
 
     fun pauseAll() {
-        items.value.filter { it.isActive }.forEach { pause(it.entity.id) }
+        // Cover rows that are active in memory but have not reached the UI
+        // state flow yet, then mark any remaining in-flight rows paused in
+        // the database so a service shutdown cannot leave them DOWNLOADING.
+        val ids = (items.value.filter { it.isActive }.map { it.entity.id } + jobs.keys).distinct()
+        ids.forEach(::pause)
+        scope.launch(Dispatchers.IO) {
+            runCatching { dao.markInterrupted() }
+        }
     }
 
     fun resumeAll() {
@@ -273,9 +285,15 @@ class DownloadEngine(
             val row = dao.get(id) ?: return@launch
             if (row.status == DownloadStatus.COMPLETED) return@launch
             DownloadService.ensureRunning(context)
-            dao.setStatus(id, DownloadStatus.DOWNLOADING, null)
             try {
-                runDownload(row)
+                activeDownloads.withPermit {
+                    // Refetch while waiting in the queue: pause/cancel/complete
+                    // could have changed the row before a slot opened.
+                    val latest = dao.get(id) ?: return@withPermit
+                    if (latest.status == DownloadStatus.COMPLETED) return@withPermit
+                    dao.setStatus(id, DownloadStatus.DOWNLOADING, null)
+                    runDownload(latest)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -302,16 +320,47 @@ class DownloadEngine(
         val part = File(target.absolutePath + ".part")
 
         var existing = if (part.exists()) part.length() else 0L
-        if (existing > 0 && row.totalBytes > 0 && existing >= row.totalBytes) {
-            finish(row, part, target, existing)
-            return@coroutineScope
-        }
-
         var headers = runCatching {
             DbJson.decodeFromString(ListSerializer(Header.serializer()), row.headersJson)
         }.getOrDefault(emptyList())
         var url = row.url
         var refreshed = false
+
+        if (existing > 0 && row.totalBytes > 0 && existing >= row.totalBytes) {
+            // The provider's sizeBytes is only a heuristic and can underreport.
+            // Ask the mirror for the authoritative total before trusting a
+            // partial file that already meets the stored estimate.
+            val probeHeaders = buildMap {
+                headers.forEach { h -> put(h.name, h.value) }
+                put("Accept", "*/*")
+            }
+            val probe = runCatchingCancellable {
+                CronetNet.probeResponse(
+                    url = url,
+                    headers = probeHeaders,
+                    userAgent = Net.MEDIA_UA,
+                    range = "bytes=$existing-",
+                )
+            }.getOrNull()
+            val serverTotal = probe?.let {
+                authoritativeServerTotal(
+                    it.code,
+                    it.header("Content-Range"),
+                    it.header("Content-Length"),
+                )
+            }
+            when (decidePartialCompletion(existing, serverTotal)) {
+                PartialDecision.COMPLETE -> {
+                    finish(row, part, target, existing)
+                    return@coroutineScope
+                }
+                PartialDecision.RESTART -> {
+                    part.delete()
+                    existing = 0L
+                }
+                PartialDecision.RESUME -> Unit
+            }
+        }
 
         val written = AtomicLong(existing)
         val total = AtomicLong(row.totalBytes)
@@ -352,6 +401,10 @@ class DownloadEngine(
                     ) { w, t ->
                         written.set(w)
                         if (t > 0) total.set(t)
+                    }
+                    val expected = total.get()
+                    if (!isWrittenSizeComplete(result, expected)) {
+                        throw IOException("Connection closed early ($result/$expected)")
                     }
                     if (total.get() > 0) dao.setTotal(row.id, total.get())
                     finish(row, part, target, result)
