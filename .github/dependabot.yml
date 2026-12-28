@@ -21,6 +21,22 @@ updates:
       # and AGP 9.x; revisit after the project toolchain is upgraded.
       - dependency-name: "io.coil-kt.coil3:coil-compose"
         versions: [">=3.7.0"]
+      # Keep the Kotlin plugins and AGP aligned with the Kotlin 2.0.21 /
+      # AGP 8.10.1 / compileSdk 36 toolchain until a coordinated upgrade.
+      - dependency-name: "org.jetbrains.kotlin.android"
+        versions: [">=2.1.0"]
+      - dependency-name: "org.jetbrains.kotlin.plugin.compose"
+        versions: [">=2.1.0"]
+      - dependency-name: "org.jetbrains.kotlin.plugin.serialization"
+        versions: [">=2.1.0"]
+      - dependency-name: "com.android.application"
+        versions: [">=9.0.0"]
+      # Newer minor/major AndroidX, Compose, and library releases require the
+      # newer toolchain; keep offering patch updates and security fixes.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
