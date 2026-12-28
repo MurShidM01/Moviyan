@@ -4,6 +4,19 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    ignore:
+      # KSP must match the Kotlin Gradle Plugin (currently 2.0.21); releases
+      # from 2.1+ require a newer Kotlin toolchain.
+      - dependency-name: "com.google.devtools.ksp"
+        versions: [">=2.1.0"]
+      # Serialization releases from 1.8+ are compiled with newer Kotlin
+      # metadata than the Kotlin 2.0.21 compiler can read.
+      - dependency-name: "org.jetbrains.kotlinx:kotlinx-serialization-json"
+        versions: [">=1.8.0"]
+      # Navigation 2.9+ pulls AndroidX libraries that require compileSdk 37
+      # and AGP 9.x; revisit after the project toolchain is upgraded.
+      - dependency-name: "androidx.navigation:navigation-compose"
+        versions: [">=2.9.0"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
