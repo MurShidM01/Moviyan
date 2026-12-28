@@ -1,9 +1,11 @@
 package com.aliedu.app.moviyan.data.provider.moviebox
 
 import com.aliedu.app.moviyan.BuildConfig
+import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.double
+import com.aliedu.app.moviyan.core.genreList
 import com.aliedu.app.moviyan.core.int
 import com.aliedu.app.moviyan.core.long
 import com.aliedu.app.moviyan.core.obj
@@ -32,9 +34,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import android.util.Base64
 import android.util.Log
-import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 
 class MovieBoxApi {
     private val hosts = listOf(
@@ -114,7 +114,7 @@ class MovieBoxApi {
             ?.value
             ?: return
         runCatching {
-            val serverMs = HTTP_DATE_FORMAT.parse(dateStr)?.time ?: return
+            val serverMs = com.aliedu.app.moviyan.core.parseHttpDateMillis(dateStr) ?: return
             val localMs = System.currentTimeMillis()
             val newOffset = serverMs - localMs
             // Ignore tiny drift (< 2s) to avoid thrashing on every response.
@@ -304,39 +304,131 @@ class MovieBoxApi {
                 val list = info.array("seasons").ifEmpty { info.array("items") }
                 list.forEach { s ->
                     val se = s.int("se") ?: s.int("season") ?: 1
+                    val listed = s.str("allEp")
+                        ?.split(',')
+                        ?.mapNotNull { it.trim().toIntOrNull() }
+                        ?.filter { it > 0 }
+                        .orEmpty()
                     val eps = s.array("episodeNumbers").mapNotNull {
                         (it as? JsonPrimitive)?.content?.toIntOrNull()
                     }
                     val maxEp = s.int("maxEp") ?: 0
-                    val numbers = if (eps.isNotEmpty()) eps else (1..maxEp).toList()
-                    seasons.add(Season(se, numbers.map { Episode(se, it) }))
+                    val numbers = when {
+                        listed.isNotEmpty() -> listed
+                        eps.isNotEmpty() -> eps
+                        else -> (1..maxEp).toList()
+                    }.distinct().sorted()
+                    if (numbers.isNotEmpty()) seasons.add(Season(se, numbers.map { Episode(se, it) }))
                 }
             }
         }
         return parseDetails(subject, seasons)
     }
 
+    private data class SubjectAttempt(
+        val releases: List<Release>,
+        val details: JsonElement?,
+        val error: Throwable?,
+    )
+
     suspend fun releases(id: String, season: Int, episode: Int): List<Release> {
+        val primary = releasesForSubject(id, season, episode)
+        if (primary.releases.isNotEmpty()) return primary.releases
+
+        val tried = mutableSetOf(id)
+        var lastError = primary.error
+        var anyResponded = primary.error == null
+        val details = primary.details
+
+        // A dubbed title is a separate subject id on MovieBox. The original
+        // entry can answer with hasResource=false while a dub subject carries
+        // the playable streams (for example "Interstellar" vs
+        // "Interstellar [Hindi]").
+        val dubIds = details?.let { payload ->
+            val subject = payload.obj("subject") ?: payload
+            subject.array("dubs").mapNotNull { dub ->
+                val sid = dub.str("subjectId") ?: dub.str("id") ?: return@mapNotNull null
+                // type 1 entries are subtitle tracks, not audio subjects.
+                if (dub.int("type") == 1) return@mapNotNull null
+                sid
+            }
+        }.orEmpty()
+
+        for (altId in dubIds) {
+            if (altId == id || !tried.add(altId)) continue
+            val attempt = releasesForSubject(altId, season, episode)
+            if (attempt.error == null) anyResponded = true
+            attempt.error?.let { lastError = it }
+            if (attempt.releases.isNotEmpty()) return attempt.releases
+        }
+
+        // Some bare catalogue entries have no dubs and no resources while a
+        // language-tagged twin of the same title works. Search only when the
+        // primary subject produced nothing, so normal lookups stay cheap.
+        val title = details?.let { payload ->
+            val subject = payload.obj("subject") ?: payload
+            subject.str("title")
+        }
+        if (!title.isNullOrBlank()) {
+            val want = com.aliedu.app.moviyan.core.Text.baseTitle(title)
+            val wantType = details?.let { payload ->
+                val subject = payload.obj("subject") ?: payload
+                if ((subject.int("subjectType") ?: subject.int("stype")) == 2) MediaType.SERIES else MediaType.MOVIE
+            }
+            val hits = runCatchingCancellable { search(title, 1) }.getOrDefault(emptyList())
+            val candidates = hits.filter { hit ->
+                hit.id.value !in tried &&
+                    (wantType == null || hit.type == wantType) &&
+                    (want.isBlank() || com.aliedu.app.moviyan.core.Text.baseTitle(hit.title) == want)
+            }.distinctBy { it.id.value }.take(5)
+
+            for (candidate in candidates) {
+                tried += candidate.id.value
+                val attempt = releasesForSubject(candidate.id.value, season, episode)
+                if (attempt.error == null) anyResponded = true
+                attempt.error?.let { lastError = it }
+                if (attempt.releases.isNotEmpty()) return attempt.releases
+            }
+        }
+
+        // Surface a real network/API failure instead of pretending the title
+        // simply has no sources when every request failed.
+        if (!anyResponded && lastError != null) throw lastError
+        return emptyList()
+    }
+
+    private suspend fun releasesForSubject(id: String, season: Int, episode: Int): SubjectAttempt {
         val out = mutableListOf<Release>()
-        val seen = mutableSetOf<String>()
         var runtime = 0L
         var language: String? = null
+        var details: JsonElement? = null
 
-        runCatchingCancellable {
-            val details = request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
-            runtime = runtimeOf(details)
-            language = subjectLanguage(details, id)
-            out += parseDetectorReleases(details, season, episode, language)
+        var sourceRequests = 0
+        var failedSourceRequests = 0
+        var lastError: Throwable? = null
+
+        val detailsResult = runCatchingCancellable {
+            request("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$id", null)
         }
+        detailsResult.onSuccess { payload ->
+            details = payload
+            runtime = runtimeOf(payload)
+            language = subjectLanguage(payload, id)
+            out += parseDetectorReleases(payload, season, episode, language)
+        }.onFailure { lastError = it }
 
         val playInfoPath = if (season == 0 && episode == 0) {
             "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$id"
         } else {
             "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$id&se=$season&ep=$episode"
         }
+        sourceRequests++
         runCatchingCancellable {
             val playInfo = request("GET", playInfoPath, null)
             out += parsePlayInfo(playInfo, season, episode, runtime, language)
+        }.onFailure {
+            failedSourceRequests++
+            lastError = it
         }
 
         // A title can answer one endpoint with empty links while the other one
@@ -358,6 +450,7 @@ class MovieBoxApi {
         }
         for (resourcePath in resourcePaths) {
             var added = 0
+            sourceRequests++
             runCatchingCancellable {
                 val res = request("GET", resourcePath, null)
                 res.array("list").forEach { item ->
@@ -367,15 +460,26 @@ class MovieBoxApi {
                     out += rel
                     added++
                 }
+            }.onFailure {
+                failedSourceRequests++
+                lastError = it
             }
             if (added > 0) break
         }
 
-        val unique = out.filter { rel ->
+        val unique = dedupeReleases(out)
+        val error = if (unique.isEmpty() && sourceRequests > 0 && failedSourceRequests == sourceRequests) {
+            lastError
+        } else null
+        return SubjectAttempt(unique, details, error)
+    }
+
+    private fun dedupeReleases(releases: List<Release>): List<Release> {
+        val seen = mutableSetOf<String>()
+        return releases.filter { rel ->
             val url = rel.directUrl ?: return@filter true
-            seen.add(url.substringBefore('?'))
-        }
-        return unique.sortedWith(compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes })
+            seen.add("${rel.season ?: 0}:${rel.episode ?: 0}:${url.substringBefore('?')}")
+        }.sortedWith(compareByDescending<Release> { it.resolution }.thenByDescending { it.sizeBytes })
     }
 
     suspend fun subtitles(id: String, resourceId: String): List<Subtitle> {
@@ -416,6 +520,7 @@ class MovieBoxApi {
                 ?.takeIf { it.toDoubleOrNull()?.let { r -> r > 0 } == true }
                 ?: s.double("rating")?.takeIf { it > 0 }
                     ?.let { String.format(Locale.US, "%.1f", it) },
+            genres = s.genreList(),
         )
     }
 
@@ -444,8 +549,7 @@ class MovieBoxApi {
             poster = subject.obj("cover")?.str("url") ?: subject.str("coverUrl"),
             duration = subject.long("duration")?.takeIf { it > 0 }?.let { "${it / 60}m" }
                 ?: subject.str("duration")?.takeIf { it.isNotBlank() && it != "0" && it != "0m" },
-            genres = subject.array("genre").ifEmpty { subject.array("genres") }
-                .mapNotNull { (it as? JsonPrimitive)?.content },
+            genres = subject.genreList(),
             seasons = seasons,
             dubs = dubs,
             trailerUrl = subject.obj("trailer")
@@ -457,10 +561,20 @@ class MovieBoxApi {
 
     private fun parseResourceItem(item: JsonElement, defaultLanguage: String? = null): Release {
         val resourceId = item.str("resourceId") ?: item.str("id")
-        val link = item.str("resourceLink") ?: item.str("url")
-        val usable = link?.takeIf { it.startsWith("http") && !isPlaceholder(it) }
+        val usable = listOfNotNull(
+            item.str("resourceLink"),
+            item.str("url"),
+            item.str("downloadUrl"),
+        ).firstNotNullOfOrNull { MediaUrls.directMedia(it) }
         val mirrors = if (usable != null) {
-            listOf(SourceMirror(item.str("uploadBy") ?: item.str("source") ?: "Direct", usable))
+            listOf(
+                SourceMirror(
+                    label = item.str("uploadBy") ?: item.str("source") ?: "Direct",
+                    url = usable,
+                    headers = listOf(Header("User-Agent", userAgent)),
+                    direct = true,
+                )
+            )
         } else emptyList()
         val quality = item.str("resolution")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
             ?: item.str("title")?.let { com.aliedu.app.moviyan.core.Text.resolutionFromLink(it) }
@@ -493,38 +607,84 @@ class MovieBoxApi {
         episode: Int,
         defaultLanguage: String? = null,
     ): List<Release> {
-        val detectors = details.array("resourceDetectors")
-        val title = details.str("title").orEmpty()
+        val payloadSubject = details.obj("subject") ?: details
+        val detectors = payloadSubject.array("resourceDetectors").ifEmpty { details.array("resourceDetectors") }
+        val title = payloadSubject.str("title") ?: details.str("title") ?: "MovieBox"
         val items = mutableListOf<JsonElement>()
         detectors.forEach { d ->
             val list = d.array("resolutionList")
             if (list.isNotEmpty()) {
-                items += list
+                list.forEach { res ->
+                    val link = detectorLink(res, d) ?: return@forEach
+                    val map = mutableMapOf<String, JsonElement>()
+                    map["title"] = JsonPrimitive(res.str("title") ?: d.str("title") ?: "$title ${res.int("resolution") ?: ""}p")
+                    map["resourceLink"] = JsonPrimitive(link)
+                    map["se"] = JsonPrimitive(res.int("se") ?: d.int("se") ?: 0)
+                    map["ep"] = JsonPrimitive(res.int("ep") ?: d.int("ep") ?: 0)
+                    copyDetectorFields(res, d, map)
+                    com.aliedu.app.moviyan.core.Text.resolutionFromLink(link)
+                        ?.takeIf { res.str("resolution").isNullOrBlank() }
+                        ?.let { map["resolution"] = JsonPrimitive(it) }
+                    res.str("resolution")?.takeIf { it != "0" }?.let { map["resolution"] = JsonPrimitive(it) }
+                    items += JsonObject(map)
+                }
                 return@forEach
             }
-            val url = d.str("downloadUrl") ?: return@forEach
-            val source = d.str("resourceLink").orEmpty()
+            val link = detectorLink(d, null) ?: return@forEach
             val map = mutableMapOf<String, JsonElement>()
-            map["title"] = JsonPrimitive(title)
-            map["resourceLink"] = JsonPrimitive(url)
-            map["se"] = JsonPrimitive(0)
-            map["ep"] = JsonPrimitive(0)
-            listOf(
-                "firstSize" to "size",
-                "codecName" to "codecName",
-                "resourceId" to "resourceId",
-                "uploadBy" to "uploadBy",
-                "language" to "language",
-                "lanName" to "lanName",
-            )
-                .forEach { (from, to) -> (d as? JsonObject)?.get(from)?.let { map[to] = it } }
-            com.aliedu.app.moviyan.core.Text.resolutionFromLink(source)?.let { map["resolution"] = JsonPrimitive(it) }
+            map["title"] = JsonPrimitive(d.str("title") ?: title)
+            map["resourceLink"] = JsonPrimitive(link)
+            map["se"] = JsonPrimitive(d.int("se") ?: 0)
+            map["ep"] = JsonPrimitive(d.int("ep") ?: 0)
+            copyDetectorFields(d, null, map)
+            com.aliedu.app.moviyan.core.Text.resolutionFromLink(d.str("resourceLink").orEmpty())
+                ?.takeIf { d.str("resolution").isNullOrBlank() }
+                ?.let { map["resolution"] = JsonPrimitive(it) }
+            d.str("resolution")?.takeIf { it != "0" }?.let { map["resolution"] = JsonPrimitive(it) }
             items += JsonObject(map)
         }
         return items.map { parseResourceItem(it, defaultLanguage) }
             .filter { (it.season ?: 0) == season && (it.episode ?: 0) == episode }
             .filter { it.directUrl != null }
             .map { it.copy(mirrors = it.mirrors.map { m -> m.copy(direct = true, headers = listOf(Header("User-Agent", userAgent))) }) }
+    }
+
+    private fun copyDetectorFields(item: JsonElement, parent: JsonElement?, map: MutableMap<String, JsonElement>) {
+        listOf(
+            "firstSize" to "size",
+            "size" to "size",
+            "codecName" to "codecName",
+            "codec" to "codec",
+            "resourceId" to "resourceId",
+            "uploadBy" to "uploadBy",
+            "language" to "language",
+            "lanName" to "lanName",
+        ).forEach { (from, to) ->
+            val value = (item as? JsonObject)?.get(from) ?: (parent as? JsonObject)?.get(from)
+            if (value != null) map[to] = value
+        }
+    }
+
+    /**
+     * Resolution entries often leave `resourceLink` empty while still filling
+     * `sourceUrl`/`downloadUrl`. Prefer the real resource, then fall back to a
+     * direct-looking source URL and ignore malformed `https:///...` values.
+     */
+    private fun detectorLink(item: JsonElement, parent: JsonElement?): String? {
+        val directCandidates = buildList {
+            item.str("resourceLink")?.let { add(it) }
+            item.str("downloadUrl")?.let { add(it) }
+            if (parent != null) {
+                parent.str("downloadUrl")?.let { add(it) }
+                parent.str("resourceLink")?.let { add(it) }
+            }
+        }
+        directCandidates.firstNotNullOfOrNull { MediaUrls.directMedia(it) }?.let { return it }
+        val sourceCandidates = buildList {
+            item.str("sourceUrl")?.let { add(it) }
+            if (parent != null) parent.str("sourceUrl")?.let { add(it) }
+        }
+        return sourceCandidates.firstNotNullOfOrNull { MediaUrls.looksLikeMediaFile(it) }
     }
 
     private fun parsePlayInfo(
@@ -534,17 +694,19 @@ class MovieBoxApi {
         runtimeSeconds: Long,
         defaultLanguage: String? = null,
     ): List<Release> {
-        val title = payload.str("title") ?: "MovieBox Stream"
+        val data = payload.obj("data") ?: payload
+        val title = data.str("title") ?: payload.str("title") ?: "MovieBox Stream"
         val out = mutableListOf<Release>()
-        payload.array("streams").forEach { stream ->
+        data.array("streams").forEach { stream ->
             val streamUrl = stream.str("url").orEmpty()
             val duration = stream.long("duration") ?: 0L
             // Newer titles answer with a 15-minute /preview/ manifest. Playing
             // or downloading that gives a clip instead of the film, so drop it
             // and let the full resource from the resource list take its place.
-            if (isPreviewStream(streamUrl, duration, runtimeSeconds)) return@forEach
+            if (MediaUrls.isPreviewClip(streamUrl, duration, runtimeSeconds)) return@forEach
             val signCookie = stream.str("signCookie").orEmpty()
-            val manifest = resolveDash(signCookie) ?: streamUrl.takeIf { it.startsWith("http") && !isPlaceholder(it) }
+            val manifest = resolveDash(signCookie)
+                ?: streamUrl.takeIf { MediaUrls.directMedia(it) != null }
                 ?: return@forEach
             val listed = (stream.str("resolutions") ?: payload.str("displayResolutions") ?: "1080,720,480")
                 .split(',').mapNotNull { it.trim().toIntOrNull() }.sortedDescending().distinct()
@@ -602,18 +764,7 @@ class MovieBoxApi {
     private fun runtimeOf(details: JsonElement): Long {
         val subject = details.obj("subject") ?: details
         subject.long("durationSeconds")?.takeIf { it > 0 }?.let { return it }
-        val raw = subject.str("duration") ?: return 0
-        val hours = Regex("(\\d+)\\s*h", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0
-        val minutes = Regex("(\\d+)\\s*m", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0
-        return hours * 3600 + minutes * 60
-    }
-
-    private fun isPreviewStream(url: String, duration: Long, runtimeSeconds: Long): Boolean {
-        val path = url.substringBefore('?').lowercase()
-        if (path.contains("/preview/")) return true
-        // A stream that covers a small slice of a feature film is a preview
-        // even when its URL does not say so.
-        return runtimeSeconds > 1800 && duration > 0 && duration < runtimeSeconds * 0.6
+        return MediaUrls.runtimeSeconds(subject.str("duration"))
     }
 
     private fun streamResolution(manifest: String, listed: List<Int>): Int {
@@ -682,20 +833,6 @@ class MovieBoxApi {
 
         val LOW_RESOLUTION = Regex("/low/(\\d{3,4})p/", RegexOption.IGNORE_CASE)
         val DASH_RESOLUTION = Regex("/dash/.*?_(\\d{3,4})_", RegexOption.IGNORE_CASE)
-
-        // RFC 1123 date format used by HTTP Date headers.
-        val HTTP_DATE_FORMAT by lazy {
-            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
-                .apply { timeZone = TimeZone.getTimeZone("GMT") }
-        }
     }
 
-    private fun isPlaceholder(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("1c7de0bd3393702d9191801f15f88f8d") ||
-            lower.contains("9a0461bc39da389663bf3dbb17091d3f") ||
-            lower.contains("b164fbfb4347792950bdfbfb563d39d9") ||
-            lower.contains("/notice.mp4") ||
-            (lower.contains("macdn.aoneroom.com") && lower.contains("/other/"))
-    }
 }

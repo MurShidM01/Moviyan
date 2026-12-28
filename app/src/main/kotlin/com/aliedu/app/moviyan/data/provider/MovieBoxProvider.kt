@@ -1,5 +1,6 @@
 package com.aliedu.app.moviyan.data.provider
 
+import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.data.model.CatalogItem
 import com.aliedu.app.moviyan.data.model.HomeRow
 import com.aliedu.app.moviyan.data.model.MediaDetails
@@ -30,13 +31,8 @@ class MovieBoxProvider : Provider {
         return api.subtitles(details.id.value.substringBefore("::"), resourceId)
     }
 
-    override suspend fun resolve(release: Release): PlaybackSource? {
-        val mirror = release.mirrors.firstOrNull() ?: return null
-        return PlaybackSource(
-            url = mirror.url,
-            headers = mirror.headers,
-            label = mirror.label,
-            mimeHint = if (mirror.url.contains(".mpd")) "application/dash+xml" else null,
-        )
-    }
+    override suspend fun resolve(release: Release): PlaybackSource? =
+        resolvePlayableMirrors(release) { url, headers ->
+            CronetNet.probeResponse(url, headers)
+        }
 }

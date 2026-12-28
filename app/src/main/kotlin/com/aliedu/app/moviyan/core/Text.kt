@@ -114,6 +114,25 @@ object Text {
             .trim()
 
     /**
+     * Title with language tags and trailing season ranges removed, keeping
+     * spaces: `Interstellar [Hindi]` and `MobLand S1-S2` both become the base
+     * name that search endpoints recognise.
+     */
+    fun searchTitle(raw: String): String =
+        raw.replace(Regex("\\s*[\\[(].*?[\\])]\\s*"), " ")
+            .replace(Regex("\\s+S\\d{1,2}(?:\\s*[-–]\\s*S?\\d{1,2})?\\s*$", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    /** Punctuation-free key used to match the same title across providers. */
+    fun baseTitle(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return searchTitle(raw)
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+    }
+
+    /**
      * Scene filenames are dotted, suffixed with the site that hosts them and
      * padded with codec noise. The source list shows this readable version so
      * a row starts with the film instead of `-DL.DUAL.DDP5.1...`.
