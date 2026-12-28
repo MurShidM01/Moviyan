@@ -210,7 +210,7 @@ dependencies {
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.media3:media3-datasource-cronet:1.5.1")
 
-    implementation("org.chromium.net:cronet-embedded:143.7445.0")
+    implementation("org.chromium.net:cronet-embedded:500.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
