@@ -24,6 +24,8 @@ data class HttpResult(
     val code: Int,
     val body: String,
     val headers: Map<String, String>,
+    /** URL after any redirects followed, useful for resolving relative links. */
+    val finalUrl: String = "",
 ) {
     val isSuccessful: Boolean get() = code in 200..299
     fun bodyOrThrow(): String {
@@ -40,7 +42,10 @@ object CronetNet {
     private const val TAG = "MoviyanNet"
 
     private var engine: CronetEngine? = null
-    private val executor = Executors.newFixedThreadPool(4)
+    // Keep API callbacks off the pool that performs download disk writes, so
+    // a batch of downloads cannot starve home/search/details networking.
+    private val apiExecutor = Executors.newFixedThreadPool(4)
+    private val downloadExecutor = Executors.newFixedThreadPool(3)
 
     /** Shared executor for ExoPlayer's Cronet data source. */
     val playbackExecutor: java.util.concurrent.Executor = Executors.newCachedThreadPool()
@@ -54,6 +59,10 @@ object CronetNet {
                 .enableHttp2(true)
                 .enableQuic(true)
                 .enableBrotli(true)
+                // Bounded HTTP disk cache for repeated catalog/details GETs;
+                // responses with no-store or signing headers stay uncached.
+                .setStoragePath(File(context.cacheDir, "cronet").apply { mkdirs() }.absolutePath)
+                .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, 20L * 1024 * 1024)
                 .setUserAgent(Net.BROWSER_UA)
                 .build()
         }.onFailure {
@@ -83,6 +92,7 @@ object CronetNet {
             val completed = AtomicBoolean(false)
             val output = ByteArrayOutputStream()
             var status = 0
+            var finalUrl = url
             var responseHeaders: Map<String, String> = emptyMap()
             val buffer = ByteBuffer.allocateDirect(64 * 1024)
 
@@ -106,6 +116,7 @@ object CronetNet {
 
                 override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
                     status = info.httpStatusCode
+                    finalUrl = info.url
                     responseHeaders = info.allHeaders.entries.associate { (k, v) ->
                         k.lowercase() to v.joinToString(", ")
                     }
@@ -135,7 +146,7 @@ object CronetNet {
 
                 override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
                     if (completed.compareAndSet(false, true)) {
-                        cont.resume(HttpResult(status, output.toString("UTF-8"), responseHeaders))
+                        cont.resume(HttpResult(status, output.toString("UTF-8"), responseHeaders, finalUrl))
                     }
                 }
 
@@ -154,7 +165,7 @@ object CronetNet {
                 }
             }
 
-            val builder = cronet.newUrlRequestBuilder(url, callback, executor)
+            val builder = cronet.newUrlRequestBuilder(url, callback, apiExecutor)
                 .setHttpMethod(method)
 
             val blocked = setOf("connection", "host", "content-length", "accept-encoding", "transfer-encoding")
@@ -171,7 +182,7 @@ object CronetNet {
             if (body != null) {
                 builder.setUploadDataProvider(
                     org.chromium.net.UploadDataProviders.create(body.toByteArray()),
-                    executor,
+                    apiExecutor,
                 )
             }
 
@@ -199,6 +210,7 @@ object CronetNet {
         headers: Map<String, String> = emptyMap(),
         userAgent: String? = null,
         timeoutMs: Long = 12_000,
+        range: String? = "bytes=0-0",
     ): Probe? = withTimeoutOrNull(timeoutMs) {
         val cronet = engine ?: return@withTimeoutOrNull null
         suspendCancellableCoroutine { cont ->
@@ -263,7 +275,7 @@ object CronetNet {
                 }
             }
 
-            val builder = cronet.newUrlRequestBuilder(url, callback, executor)
+            val builder = cronet.newUrlRequestBuilder(url, callback, apiExecutor)
                 .setHttpMethod("GET")
             val blocked = setOf("connection", "host", "content-length", "accept-encoding", "transfer-encoding")
             headers.forEach { (name, value) ->
@@ -271,7 +283,9 @@ object CronetNet {
                     runCatching { builder.addHeader(name, value) }
                 }
             }
-            runCatching { builder.addHeader("Range", "bytes=0-0") }
+            if (!range.isNullOrBlank() && !headers.hasHeader("Range")) {
+                runCatching { builder.addHeader("Range", range) }
+            }
             if (!userAgent.isNullOrBlank() && !headers.hasHeader("User-Agent")) {
                 runCatching { builder.addHeader("User-Agent", userAgent) }
             }
@@ -414,7 +428,7 @@ object CronetNet {
             }
         }
 
-        val builder = cronet.newUrlRequestBuilder(url, callback, executor)
+        val builder = cronet.newUrlRequestBuilder(url, callback, downloadExecutor)
             .setHttpMethod("GET")
         val blocked = setOf("connection", "host", "content-length", "accept-encoding", "transfer-encoding")
         headers.forEach { (name, value) ->
