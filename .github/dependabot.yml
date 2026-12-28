@@ -17,6 +17,10 @@ updates:
       # and AGP 9.x; revisit after the project toolchain is upgraded.
       - dependency-name: "androidx.navigation:navigation-compose"
         versions: [">=2.9.0"]
+      # Coil 3.7+ pulls Compose/AndroidX releases that require compileSdk 37
+      # and AGP 9.x; revisit after the project toolchain is upgraded.
+      - dependency-name: "io.coil-kt.coil3:coil-compose"
+        versions: [">=3.7.0"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
