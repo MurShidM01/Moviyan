@@ -5,7 +5,9 @@ import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.core.Probe
+import com.aliedu.app.moviyan.core.array
 import com.aliedu.app.moviyan.core.isLocalOrPrivateHost
+import com.aliedu.app.moviyan.core.str
 import com.aliedu.app.moviyan.core.Text
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.model.CatalogItem
@@ -21,6 +23,9 @@ import com.aliedu.app.moviyan.data.model.Season
 import com.aliedu.app.moviyan.data.model.SourceMirror
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -199,7 +204,16 @@ class FourKHdHubProvider(
         return lower.endsWith(".zip") || lower.contains("complete season") || lower.contains("season pack")
     }
 
-    override suspend fun resolve(release: Release): PlaybackSource? = withContext(Dispatchers.IO) {
+    override suspend fun resolve(release: Release): PlaybackSource? =
+        resolveInternal(release, allowArchive = false)
+
+    override suspend fun resolveForDownload(release: Release): PlaybackSource? =
+        resolveInternal(release, allowArchive = true)
+
+    private suspend fun resolveInternal(
+        release: Release,
+        allowArchive: Boolean,
+    ): PlaybackSource? = withContext(Dispatchers.IO) {
         val referer = base
         for (mirror in release.mirrors) {
             val url = mirror.url
@@ -224,14 +238,15 @@ class FourKHdHubProvider(
                 // Never pull the body here: a ranged probe answers with headers
                 // only, so resolving a 2 GB mirror no longer downloads the film.
                 val probe = runCatchingCancellable { prober(candidate, headerMap) }.getOrNull()
-                if (probe != null && probe.code in 200..399) {
-                    return@withContext PlaybackSource(
-                        url = candidate,
-                        headers = headers,
-                        label = label,
-                        mimeHint = probe.header("Content-Type")?.substringBefore(';')?.trim(),
-                    )
-                }
+                if (probe == null || probe.code !in 200..399) continue
+                val contentType = probe.header("Content-Type")
+                if (!isPlayableResponse(candidate, contentType, allowArchive)) continue
+                return@withContext PlaybackSource(
+                    url = candidate,
+                    headers = headers,
+                    label = label,
+                    mimeHint = MediaUrls.mimeHint(candidate, contentType),
+                )
             }
         }
         null
@@ -324,38 +339,162 @@ class FourKHdHubProvider(
     }.joinToString("")
 
     private suspend fun resolveHubCloud(driveUrl: String): List<Pair<String, String>> {
-        val driveResult = Net.get(driveUrl)
-        val drive = Jsoup.parse(driveResult.bodyOrThrow(), driveResult.finalUrl.ifBlank { driveUrl })
-        val resolverUrls = drive.select(
-            "a#download, a.btn-primary, a.btn-success, a.btn[href*=/download/], " +
-                "a[href*=/download/], a[href*=gamerxyt.com], a[href*=hubcloud.php]"
-        ).mapNotNull { link ->
-            val raw = link.absUrl("href").ifBlank { link.attr("href") }
-            MediaUrls.validHttp(raw)?.takeIf { it.startsWith("https://") }
-        }.distinct().take(3)
+        val candidates = linkedSetOf<Pair<String, String>>()
+        val visited = mutableSetOf<String>()
+        var frontier = listOf(driveUrl)
+        var depth = 0
 
-        // A hubcloud page can carry more than one resolver button; try each
-        // until one yields a direct candidate instead of giving up on the first.
-        for (resolverUrl in resolverUrls) {
-            val html = Net.getText(resolverUrl)
-            val doc = Jsoup.parse(html, resolverUrl)
-            val candidates = linkedSetOf<Pair<String, String>>()
+        // Hub pages form a short chain of HTML pages:
+        //   hubcloud /drive/<id>  -> gamerxyt hubcloud.php -> hubcloud /drive/zd/<token>
+        // The final TBOX page embeds the real media link in inline JSON. Follow
+        // the resolver links recursively; stopping at the first page that
+        // merely contained an anchor used to miss TBOX entirely and leave only
+        // a 403 CDN candidate.
+        while (frontier.isNotEmpty() && depth < MAX_RESOLVER_DEPTH) {
+            val next = linkedSetOf<String>()
+            for (pageUrl in frontier) {
+                if (!visited.add(pageUrl)) continue
+                val result = runCatchingCancellable { Net.get(pageUrl) }.getOrNull() ?: continue
+                val finalUrl = result.finalUrl.ifBlank { pageUrl }
+                val html = runCatching { result.bodyOrThrow() }.getOrNull() ?: continue
+                val doc = Jsoup.parse(html, finalUrl)
 
-            pixeldrainFromScript(html).forEach { candidates += it to "PixelDrain" }
+                parseTboxLinks(html).forEach { raw ->
+                    validateUrl(raw)?.let { candidates += it to "TBOX" }
+                }
+                pixeldrainFromScript(html).forEach { candidates += it to "PixelDrain" }
 
-            doc.select("a[href]").forEach { link ->
-                val href = link.absUrl("href").ifBlank { link.attr("href") }
-                unwrapWatchOnline(href)?.let { unwrapped ->
-                    validateUrl(unwrapped)?.let { candidates += it to "Watch Online" }
-                } ?: run {
-                    validateUrl(href)?.let { valid ->
-                        candidates += (pixelDrainApi(valid) ?: valid) to link.text().ifBlank { "Source" }
+                doc.select("a[href]").forEach { link ->
+                    val raw = link.absUrl("href").ifBlank { link.attr("href") }
+                    val href = MediaUrls.validHttp(raw) ?: return@forEach
+                    if (isResolverPage(href)) {
+                        if (href.startsWith("https://") && href !in visited && depth + 1 < MAX_RESOLVER_DEPTH) {
+                            next += href
+                        }
+                        return@forEach
+                    }
+                    addCandidate(href, link.text().ifBlank { "Source" }, candidates)
+                }
+            }
+            frontier = next.toList()
+            depth++
+        }
+        return candidates.toList()
+    }
+
+    private fun addCandidate(
+        rawHref: String,
+        label: String,
+        target: MutableSet<Pair<String, String>>,
+    ) {
+        unwrapWatchOnline(rawHref)?.let { unwrapped ->
+            validateUrl(unwrapped)?.let { target += it to "Watch Online" }
+            return
+        }
+        val valid = validateUrl(rawHref) ?: return
+        val lower = valid.lowercase()
+        val path = valid.toHttpUrlOrNull()?.encodedPath?.lowercase().orEmpty()
+        val likelyDownload = label.contains("download", ignoreCase = true) ||
+            lower.contains("pixeldrain.") ||
+            lower.contains("workers.dev") ||
+            lower.contains("r2.dev") ||
+            lower.contains("cloudflarestorage") ||
+            lower.contains("storage.googleapis") ||
+            path.contains("/download/") ||
+            path.contains("/api/file/") ||
+            looksLikeMediaPath(valid)
+        if (!likelyDownload) return
+        target += (pixelDrainApi(valid) ?: valid) to label
+    }
+
+    private fun isTboxUrl(raw: String): Boolean {
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return false
+        val path = parsed.encodedPath.lowercase()
+        return path.contains("/drive/zd/") ||
+            (parsed.host.lowercase().contains("hubcloud") && path.contains("/zd/"))
+    }
+
+    /** HTML resolver pages that must be followed instead of handed to the player. */
+    private fun isResolverPage(raw: String): Boolean {
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return false
+        val host = parsed.host.lowercase()
+        val path = parsed.encodedPath.lowercase()
+        if (isTboxUrl(raw)) return true
+        if (path.contains("hubcloud.php")) return true
+        if (host.contains("gamerxyt") && (path.contains("/hubcloud") || path.contains("/resolver"))) return true
+        return false
+    }
+
+    /**
+     * TBOX pages generate the download button from an inline object such as
+     * `var T = "...", S = {"state":"ready","link":"...","links":[...]}` instead
+     * of an anchor. The links may end in `.mkv.zip` even though the server
+     * streams the Matroska file directly.
+     */
+    internal fun parseTboxLinks(html: String): List<String> {
+        val payload = extractAssignedJson(html, "S") ?: return emptyList()
+        val state = payload.str("state")
+        if (!state.isNullOrBlank() && !state.equals("ready", ignoreCase = true)) {
+            return emptyList()
+        }
+        val links = linkedSetOf<String>()
+        payload.array("links").forEach { element ->
+            element.stringContent()?.let { raw ->
+                MediaUrls.validHttp(raw)?.let { links += it }
+            }
+        }
+        payload.str("link")?.let { raw ->
+            MediaUrls.validHttp(raw)?.let { links += it }
+        }
+        return links.toList()
+    }
+
+    private fun JsonElement.stringContent(): String? =
+        runCatching { (this as? JsonPrimitive)?.takeIf { it.isString }?.content }.getOrNull()
+
+    private fun extractAssignedJson(html: String, name: String): JsonObject? {
+        val pattern = Regex("""\b${Regex.escape(name)}\s*=\s*\{""")
+        var from = 0
+        while (true) {
+            val match = pattern.find(html, from) ?: return null
+            val start = html.indexOf('{', match.range.first)
+            if (start >= 0) {
+                val end = matchingBrace(html, start)
+                if (end != null) {
+                    val parsed = runCatching {
+                        Net.json.parseToJsonElement(html.substring(start, end + 1)) as? JsonObject
+                    }.getOrNull()
+                    if (parsed != null) return parsed
+                }
+            }
+            from = match.range.last + 1
+        }
+    }
+
+    private fun matchingBrace(text: String, start: Int): Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in start until text.length) {
+            val ch = text[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return index
                     }
                 }
             }
-            if (candidates.isNotEmpty()) return candidates.toList()
         }
-        return emptyList()
+        return null
     }
 
     private fun unwrapWatchOnline(href: String): String? {
@@ -385,19 +524,75 @@ class FourKHdHubProvider(
         if (isLocalOrPrivateHost(parsed.host)) return null
         val url = parsed.toString()
         val lower = url.lowercase()
-        if (lower.contains(".zip") || lower.contains(".rar") || lower.contains("login.php")) return null
-        if (lower.contains("hubcloud.") && !lower.contains("/download/")) return null
+        val host = parsed.host.lowercase()
+        val path = parsed.encodedPath.lowercase()
+        if (lower.contains(".rar") || lower.contains("login.php")) return null
+        if (path.contains(".zip")) {
+            // TBOX names a real single-file video `.mkv.zip`; keep rejecting
+            // ordinary archives and let resolve() confirm the server serves
+            // video before the URL reaches the player.
+            if (MEDIA_ZIP_SUFFIXES.none { path.endsWith(it) }) return null
+        }
+        // Resolver pages (including gamerxyt's hubcloud.php path) are HTML
+        // even when their path happens to contain "hubcloud.".
+        if (isResolverPage(url)) return null
+        if ((host.contains("hubcloud.") || host == "hubcloud.mov" || host == "hubcloud.fans") &&
+            !path.contains("/download/")
+        ) return null
         return url
+    }
+
+    private fun looksLikeMediaPath(url: String): Boolean {
+        val path = url.toHttpUrlOrNull()?.encodedPath?.lowercase().orEmpty()
+        return MEDIA_SUFFIXES.any { path.endsWith(it) } ||
+            MEDIA_ZIP_SUFFIXES.any { path.endsWith(it) }
+    }
+
+    private fun isPlayableResponse(
+        url: String,
+        contentType: String?,
+        allowArchive: Boolean = false,
+    ): Boolean {
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        val isZipUrl = url.toHttpUrlOrNull()?.encodedPath?.lowercase()?.contains(".zip") == true
+        if (type.isEmpty()) {
+            return if (isZipUrl) allowArchive else looksLikeMediaPath(url)
+        }
+        if (isZipUrl) {
+            // A TBOX link that streams raw Matroska (despite the `.zip` name)
+            // is playable. A real ZIP archive is only acceptable for downloads,
+            // where DownloadEngine unpacks the single video entry.
+            if (type.startsWith("video/") || type == "application/x-matroska") return true
+            return allowArchive && type in ZIP_CONTENT_TYPES
+        }
+        return MediaUrls.looksPlayableContentType(type)
     }
 
     private fun score(url: String): Int {
         val lower = url.lowercase()
+        val path = lower.substringBefore('?').substringBefore('#')
         return when {
             lower.contains("pixeldrain") -> 0
+            // TBOX's `.mkv.zip` URL streams raw Matroska for some titles, but
+            // for others it serves a real ZIP archive. Probe it after the
+            // direct mirrors so a playable PixelDrain/R2 source wins first.
+            MEDIA_ZIP_SUFFIXES.any { path.endsWith(it) } -> 2
             lower.contains("r2.dev") || lower.contains("cloudflarestorage") -> 1
-            lower.contains("workers.dev") || lower.contains("storage.googleapis") -> 2
             lower.contains(".mkv") || lower.contains(".mp4") -> 1
+            lower.contains("workers.dev") || lower.contains("storage.googleapis") -> 2
             else -> 5
         }
+    }
+
+    private companion object {
+        const val MAX_RESOLVER_DEPTH = 4
+        val MEDIA_SUFFIXES = listOf(".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".m3u8", ".mpd")
+        val MEDIA_ZIP_SUFFIXES = listOf(".mkv.zip", ".mp4.zip", ".webm.zip", ".avi.zip", ".mov.zip")
+        val ZIP_CONTENT_TYPES = setOf(
+            "application/zip",
+            "application/x-zip",
+            "application/x-zip-compressed",
+            "multipart/x-zip",
+        )
     }
 }

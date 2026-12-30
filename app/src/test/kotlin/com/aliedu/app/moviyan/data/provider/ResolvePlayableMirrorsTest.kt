@@ -71,6 +71,22 @@ class ResolvePlayableMirrorsTest {
     }
 
     @Test
+    fun explicitHtmlAndNotFoundMirrorsDoNotCountAsFallback() = runBlocking {
+        val source = resolvePlayableMirrors(
+            release(
+                SourceMirror("gone", "https://cdn.example.com/gone.mp4"),
+                SourceMirror("page", "https://cdn.example.com/page.mp4"),
+            ),
+        ) { url, _ ->
+            when (url) {
+                "https://cdn.example.com/gone.mp4" -> Probe(404, emptyMap())
+                else -> Probe(200, mapOf("Content-Type" to "text/html; charset=utf-8"))
+            }
+        }
+        assertNull(source)
+    }
+
+    @Test
     fun returnsNullWhenEveryMirrorIsMalformed() = runBlocking {
         val source = resolvePlayableMirrors(
             release(

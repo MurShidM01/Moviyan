@@ -91,5 +91,35 @@ class MediaUrlsTest {
         assertEquals("video/mp4", MediaUrls.mimeHint("https://cdn.example.com/file", "video/mp4; charset=utf-8"))
         assertNull(MediaUrls.mimeHint("https://cdn.example.com/file", "application/octet-stream"))
         assertNull(MediaUrls.mimeHint("https://cdn.example.com/file"))
+        assertNull(MediaUrls.mimeHint("https://cdn.example.com/file", "text/html; charset=utf-8"))
+        assertEquals("video/x-matroska", MediaUrls.mimeHint("https://cdn.example.com/a.mkv.zip", "video/x-matroska"))
+        // Pixeldrain returns video/matroska; Media3 only knows the canonical
+        // video/x-matroska constant and failed to detect the container.
+        assertEquals("video/x-matroska", MediaUrls.mimeHint("https://pixeldrain.com/api/file/abc", "video/matroska"))
+        assertEquals("video/x-matroska", MediaUrls.mimeHint("https://cdn.example.com/file", "application/x-matroska"))
+        assertEquals("video/x-matroska", MediaUrls.normalizeMimeType("video/matroska"))
+        assertEquals("video/x-matroska", MediaUrls.normalizeMimeType("video/x-matroska"))
+        assertEquals("application/x-mpegURL", MediaUrls.normalizeMimeType("application/vnd.apple.mpegurl"))
+        assertNull(MediaUrls.normalizeMimeType(" "))
+    }
+
+    @Test
+    fun playableContentTypeRejectsHtmlAndImages() {
+        assertFalse(MediaUrls.looksPlayableContentType("text/html; charset=utf-8"))
+        assertFalse(MediaUrls.looksPlayableContentType("image/webp"))
+        assertFalse(MediaUrls.looksPlayableContentType("application/zip"))
+        assertTrue(MediaUrls.looksPlayableContentType("video/mp4"))
+        assertTrue(MediaUrls.looksPlayableContentType("video/x-matroska"))
+        assertTrue(MediaUrls.looksPlayableContentType("application/octet-stream"))
+    }
+
+    @Test
+    fun validHttpNormalisesTboxUrlWithSpaces() {
+        val url = MediaUrls.validHttp(
+            "https://ddl2.example.workers.dev/123/Avatar (2009) [Hindi].mkv.zip",
+        )
+        assertNotNull(url)
+        assertTrue(url!!.contains("Avatar%20(2009)"))
+        assertTrue(url.endsWith(".mkv.zip"))
     }
 }

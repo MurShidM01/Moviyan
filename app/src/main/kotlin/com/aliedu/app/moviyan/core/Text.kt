@@ -52,11 +52,11 @@ object Text {
     }
 
     fun codec(text: String?): String? {
-        val lower = text?.lowercase() ?: return null
+        val compact = text?.lowercase()?.replace(Regex("[.\\s_-]"), "") ?: return null
         return when {
-            lower.contains("x265") || lower.contains("hevc") || lower.contains("h.265") -> "HEVC"
-            lower.contains("x264") || lower.contains("h.264") || lower.contains("avc") -> "H.264"
-            lower.contains("av1") -> "AV1"
+            compact.contains("av1") -> "AV1"
+            compact.contains("x265") || compact.contains("hevc") || compact.contains("h265") -> "HEVC"
+            compact.contains("x264") || compact.contains("h264") || compact.contains("avc") -> "H.264"
             else -> null
         }
     }

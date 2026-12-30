@@ -124,7 +124,11 @@ data class Release(
             append(provider.name)
             append(':').append(season ?: 0).append('x').append(episode ?: 0)
             append(':').append(quality.orEmpty())
-            append(':').append(resourceId ?: directUrl?.substringBefore('?') ?: filename)
+            // Keep the full mirror URL: 4KHDHub's mirrors all share the
+            // greenmotors.club host and only differ in the ?id= query, so
+            // stripping it collapsed every release into one selection key.
+            append(':').append(resourceId ?: directUrl ?: filename)
+            append(':').append(filename)
         }
 }
 

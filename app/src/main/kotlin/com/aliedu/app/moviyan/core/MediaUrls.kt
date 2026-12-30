@@ -95,15 +95,52 @@ object MediaUrls {
         return (hours * 3600 + minutes * 60 + seconds).toLong().coerceAtLeast(0)
     }
 
+    /** True for headers that identify a playable media stream rather than an HTML page or archive. */
+    fun looksPlayableContentType(contentType: String?): Boolean {
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (type.isEmpty()) return true
+        if (type.startsWith("video/")) return true
+        if (type in setOf(
+                "application/octet-stream",
+                "binary/octet-stream",
+                "application/x-matroska",
+                "application/dash+xml",
+                "application/vnd.apple.mpegurl",
+                "application/x-mpegurl",
+            )
+        ) return true
+        return false
+    }
+
     fun mimeHint(url: String, contentType: String? = null): String? {
         val path = url.substringBefore('?').substringBefore('#').lowercase()
+        when {
+            path.endsWith(".mpd") -> return "application/dash+xml"
+            path.endsWith(".m3u8") -> return "application/x-mpegURL"
+        }
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return null
         return when {
-            path.endsWith(".mpd") -> "application/dash+xml"
-            path.endsWith(".m3u8") -> "application/x-mpegURL"
-            else -> contentType
-                ?.substringBefore(';')
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("application/octet-stream", true) }
+            type.startsWith("video/") -> normalizeMimeType(type)
+            type == "application/x-matroska" || type == "application/matroska" -> "video/x-matroska"
+            else -> null
+        }
+    }
+
+    /**
+     * Media3 only recognises its canonical MIME constants. Several mirrors
+     * (Pixeldrain, for example) answer with `video/matroska`, which is not a
+     * Media3 constant, so passing it through as a MediaItem hint made an
+     * otherwise valid MKV fail as an unsupported format. Normalise aliases to
+     * the values Media3's extractors understand.
+     */
+    fun normalizeMimeType(raw: String?): String? {
+        val type = raw?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return when (type) {
+            "video/matroska", "video/x-mkv", "application/x-matroska", "application/matroska" ->
+                "video/x-matroska"
+            "application/x-mpegurl", "application/vnd.apple.mpegurl" -> "application/x-mpegURL"
+            else -> type
         }
     }
 }

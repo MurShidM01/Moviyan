@@ -31,6 +31,45 @@ class ReleaseIdentityTest {
     }
 
     @Test
+    fun `4khdhub mirrors sharing one host stay separate`() {
+        // Every 4KHDHub download item points at greenmotors.club and differs
+        // only in the ?id= query. Stripping the query used to make every
+        // resolution collide, so tapping one selected all of them.
+        val first = Release(
+            provider = ProviderKind.FOURKHDHUB,
+            filename = "Avatar (2009) 2160p HEVC.mkv",
+            quality = "2160p",
+            mirrors = listOf(SourceMirror("HubCloud", "https://greenmotors.club/?id=one")),
+        )
+        val second = Release(
+            provider = ProviderKind.FOURKHDHUB,
+            filename = "Avatar (2009) 1080p x264.mkv",
+            quality = "1080p",
+            mirrors = listOf(SourceMirror("HubCloud", "https://greenmotors.club/?id=two")),
+        )
+
+        assertNotEquals(first.key, second.key)
+    }
+
+    @Test
+    fun `same quality distinct 4khdhub files stay separate`() {
+        val first = Release(
+            provider = ProviderKind.FOURKHDHUB,
+            filename = "Film (2024) 1080p x264.mkv",
+            quality = "1080p",
+            mirrors = listOf(SourceMirror("HubCloud", "https://greenmotors.club/?id=same")),
+        )
+        val second = Release(
+            provider = ProviderKind.FOURKHDHUB,
+            filename = "Film (2024) 1080p HEVC 10bit.mkv",
+            quality = "1080p",
+            mirrors = listOf(SourceMirror("HubCloud", "https://greenmotors.club/?id=same")),
+        )
+
+        assertNotEquals(first.key, second.key)
+    }
+
+    @Test
     fun `same file from two providers is not merged`() {
         val moviebox = Release(
             provider = ProviderKind.MOVIEBOX,

@@ -91,6 +91,31 @@ class FourKHdHubParsingTest {
     }
 
     @Test
+    fun parsesTboxInlineJsonAndUnescapesMediaZipUrl() {
+        val html = """
+            <script>
+              var T = "Cog_token", S = {"name":"Avatar (2009) 2160p HEVC.mkv","size":64652910470,
+              "eta":7980,"now":1798617963,"state":"ready",
+              "link":"https:\/\/ddl2.cloudserver-1692964694.workers.dev\/1398\/abc::def\/Avatar (2009) [Hindi].mkv.zip",
+              "links":["https:\/\/ddl2.cloudserver-1692964694.workers.dev\/1398\/abc::def\/Avatar (2009) [Hindi].mkv.zip"]};
+            </script>
+        """.trimIndent()
+
+        val links = provider.parseTboxLinks(html)
+        assertEquals(1, links.size)
+        assertTrue(links.first().startsWith("https://ddl2.cloudserver-1692964694.workers.dev/1398/abc::def/"))
+        assertTrue(links.first().endsWith(".mkv.zip"))
+        assertFalse(links.first().contains("\\/"))
+        assertTrue(provider.validateUrl(links.first()) != null)
+    }
+
+    @Test
+    fun ignoresTboxPayloadThatIsNotReady() {
+        val html = """<script>var S = {"state":"processing","link":"https:\/\/cdn.example\/a.mkv"};</script>"""
+        assertTrue(provider.parseTboxLinks(html).isEmpty())
+    }
+
+    @Test
     fun fallsBackToEpisodeHeadersWhenFileTitlesLackEpisodeNumbers() {
         val html = """
             <div id="episodes">

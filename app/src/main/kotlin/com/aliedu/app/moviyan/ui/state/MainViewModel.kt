@@ -1,6 +1,7 @@
 package com.aliedu.app.moviyan.ui.state
 
 import android.app.Application
+import android.media.MediaCodecList
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -13,6 +14,7 @@ import com.aliedu.app.moviyan.BuildConfig
 import com.aliedu.app.moviyan.MoviyanApplication
 import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.core.PlaybackSelection
 import com.aliedu.app.moviyan.core.UpdateInstaller
 import com.aliedu.app.moviyan.core.Updates
 import com.aliedu.app.moviyan.core.runCatchingCancellable
@@ -207,6 +209,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var lastDetailsId: MediaId? = null
     private var autoPlayPending = false
     private var failedPlay: Triple<MediaDetails, Release, Boolean>? = null
+    private val supportedVideoMimes: Set<String> by lazy {
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .asSequence()
+                .filterNot { it.isEncoder }
+                .flatMap { it.supportedTypes.asSequence() }
+                .map { it.lowercase() }
+                .toSet()
+        }.getOrDefault(setOf(PlaybackSelection.VIDEO_H264))
+    }
 
     init {
         viewModelScope.launch {
@@ -350,12 +362,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Applies the Preferred quality setting, falling back to the best available. */
-    fun bestRelease(bundle: ReleaseBundle): Release? {
-        val quality = prefs.value.preferredQuality
-        if (quality.isBlank() || quality == "auto") return bundle.releases.firstOrNull()
-        return bundle.releases.firstOrNull { it.quality?.equals(quality, true) == true }
-            ?: bundle.releases.firstOrNull()
-    }
+    fun bestRelease(bundle: ReleaseBundle): Release? =
+        PlaybackSelection.choose(
+            releases = bundle.releases,
+            preferredQuality = prefs.value.preferredQuality,
+            supportedMimes = supportedVideoMimes,
+        ) ?: bundle.releases.firstOrNull()
 
     /** Family mode refuses to open or play an adult title, wherever it was tapped. */
     private fun blocked(d: MediaDetails): Boolean =
@@ -583,7 +595,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun previewRelease(bundle: ReleaseBundle): Release? {
         val usable = bundle.releases.filter { it.resolution >= 480 }
-        return (usable.ifEmpty { bundle.releases }).minByOrNull { it.resolution }
+        return PlaybackSelection.chooseLightest(
+            usable.ifEmpty { bundle.releases },
+            supportedVideoMimes,
+        )
     }
 
     private fun resumeKey(id: MediaId, season: Int, episode: Int): String =
@@ -602,20 +617,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startFromResume = resume
         playJob?.cancel()
         playJob = viewModelScope.launch {
-            resolvingRelease = release
             resolveError = null
             canRetryResolve = false
             failedPlay = null
-            val source = runCatchingCancellable { repo.resolve(release, d) }.getOrNull()
-            currentCoroutineContext().ensureActive()
-            if (source == null) {
-                resolveError = "This source could not be resolved. Try another mirror."
+            val resolved = resolveFirstPlayable(d, playbackCandidates(playbackReleases, release))
+            if (resolved == null) {
+                resolveError = "No playable source was found for this title. Try another quality or mirror."
                 failedPlay = Triple(d, release, resume)
                 canRetryResolve = true
                 resolvingRelease = null
             } else {
-                playbackSource = source
-                playback = d to release
+                playbackSource = resolved.second
+                playback = d to resolved.first
                 resolvingRelease = null
             }
         }
@@ -663,17 +676,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             playbackReleases = bundle.releases.ifEmpty { listOf(best) }
-            val source = runCatchingCancellable { repo.resolve(best, details) }.getOrNull()
-            currentCoroutineContext().ensureActive()
-            if (source == null) {
+            val resolved = resolveFirstPlayable(
+                details,
+                playbackCandidates(playbackReleases, best),
+            )
+            if (resolved == null) {
                 resolveError = "Could not resolve the next episode"
                 resolvingRelease = null
             } else {
-                playbackSource = source
-                playback = details to best
+                playbackSource = resolved.second
+                playback = details to resolved.first
                 resolvingRelease = null
             }
         }
+    }
+
+    /**
+     * The chosen release is always tried first, followed by up to two other
+     * compatible releases. A 4KHDHub file can resolve to a mirror that only
+     * offers an archive (not streamable); falling back keeps Play from hitting
+     * a dead end when another quality works.
+     */
+    private fun playbackCandidates(available: List<Release>, selected: Release): List<Release> {
+        val extras = if (available.size <= 1) emptyList() else {
+            PlaybackSelection.ranked(available, prefs.value.preferredQuality, supportedVideoMimes)
+                .filterNot { it.key == selected.key }
+                .take(2)
+        }
+        return listOf(selected) + extras
+    }
+
+    private suspend fun resolveFirstPlayable(
+        details: MediaDetails,
+        candidates: List<Release>,
+    ): Pair<Release, PlaybackSource>? {
+        for (candidate in candidates) {
+            resolvingRelease = candidate
+            val source = runCatchingCancellable { repo.resolve(candidate, details) }.getOrNull()
+            currentCoroutineContext().ensureActive()
+            if (source != null) return candidate to source
+        }
+        return null
     }
 
     fun consumePlayback() {

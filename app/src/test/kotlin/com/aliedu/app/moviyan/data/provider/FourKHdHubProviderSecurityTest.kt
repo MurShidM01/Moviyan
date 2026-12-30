@@ -46,6 +46,86 @@ class FourKHdHubProviderSecurityTest {
             "https://hubcloud.example.com/download/abc",
             provider.validateUrl("https://hubcloud.example.com/download/abc"),
         )
+        // Resolver pages are followed during resolve(), never played directly.
+        assertNull(provider.validateUrl("https://gamerxyt.com/hubcloud.php?host=hubcloud&id=x&token=y"))
+        assertNull(provider.validateUrl("https://hubcloud.mov/drive/zd/Cog_token"))
+    }
+
+    @Test
+    fun acceptsMediaPrefixedZipButStillRejectsOrdinaryZip() {
+        val url = "https://ddl2.example.workers.dev/123/token::sig/Avatar (2009) [Hindi].mkv.zip"
+        val normalized = provider.validateUrl(url)
+        assertNotNull(normalized)
+        assertTrue(normalized!!.endsWith(".mkv.zip"))
+        assertTestReject("https://example.com/movie.zip")
+        assertTestReject("https://example.com/Season 1.zip")
+    }
+
+    private fun assertTestReject(url: String) {
+        assertNull("Expected rejected: $url", provider.validateUrl(url))
+    }
+
+    @Test
+    fun resolveAcceptsTboxMediaZipOnlyWhenServerConfirmsVideo() = runBlocking {
+        val url = "https://ddl2.example.workers.dev/123/token::sig/avatar.mkv.zip"
+        val release = Release(
+            provider = ProviderKind.FOURKHDHUB,
+            filename = "Avatar 2160p HEVC.mkv",
+            quality = "2160p",
+            mirrors = listOf(SourceMirror("TBOX", url, direct = true)),
+        )
+
+        val htmlProvider = FourKHdHubProvider { _, _ ->
+            Probe(200, mapOf("Content-Type" to "text/html; charset=utf-8"))
+        }
+        assertNull(htmlProvider.resolve(release))
+
+        val forbidden = FourKHdHubProvider { _, _ ->
+            Probe(403, mapOf("Content-Type" to "text/html"))
+        }
+        assertNull(forbidden.resolve(release))
+
+        val zipBody = FourKHdHubProvider { _, _ ->
+            Probe(206, mapOf("Content-Type" to "application/zip"))
+        }
+        assertNull(zipBody.resolve(release))
+
+        val video = FourKHdHubProvider { _, _ ->
+            Probe(206, mapOf("Content-Type" to "video/x-matroska"))
+        }
+        val source = video.resolve(release)
+        assertNotNull(source)
+        assertEquals(url, source?.url)
+        assertEquals("video/x-matroska", source?.mimeHint)
+        // Raw video is also fine for downloads; a real ZIP is only accepted by
+        // the download resolver, where DownloadEngine unpacks the video entry.
+        assertNotNull(video.resolveForDownload(release))
+
+        val zipArchive = FourKHdHubProvider { _, _ ->
+            Probe(206, mapOf("Content-Type" to "application/x-zip"))
+        }
+        assertNull(zipArchive.resolve(release))
+        val download = zipArchive.resolveForDownload(release)
+        assertNotNull(download)
+        assertEquals(url, download?.url)
+    }
+
+    @Test
+    fun resolvesPixeldrainVideoMatroskaAsCanonicalMime() = runBlocking {
+        val url = "https://pixeldrain.com/api/file/X7MNbbb2?download"
+        val release = Release(
+            provider = ProviderKind.FOURKHDHUB,
+            filename = "The.Trust.2026.1080p.H.264.mkv",
+            quality = "1080p",
+            mirrors = listOf(SourceMirror("PixelDrain", url, direct = true)),
+        )
+        val provider = FourKHdHubProvider { _, _ ->
+            Probe(206, mapOf("Content-Type" to "video/matroska"))
+        }
+        val source = provider.resolve(release)
+        assertNotNull(source)
+        assertEquals(url, source?.url)
+        assertEquals("video/x-matroska", source?.mimeHint)
     }
 
     @Test

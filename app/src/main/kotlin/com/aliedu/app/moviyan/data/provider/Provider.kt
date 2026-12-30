@@ -73,6 +73,12 @@ interface Provider {
             label = mirror.label,
         )
     }
+
+    /**
+     * Resolution used before enqueuing a download. Providers can accept an
+     * archive-wrapped file here that would not be safe to stream directly.
+     */
+    suspend fun resolveForDownload(release: Release): PlaybackSource? = resolve(release)
 }
 
 fun headersOf(vararg pairs: Pair<String, String>): List<Header> =
@@ -99,12 +105,26 @@ internal suspend fun resolvePlayableMirrors(
             label = mirror.label,
             mimeHint = MediaUrls.mimeHint(url),
         )
-        if (fallback == null) fallback = source
         val headerMap = headers.associate { it.name to it.value }
-        val probe = runCatchingCancellable { prober(url, headerMap) }.getOrNull() ?: continue
-        if (probe.code !in 200..399) continue
+        val probe = runCatchingCancellable { prober(url, headerMap) }.getOrNull()
+        if (probe == null) {
+            // Probe could not run at all (offline, blocked range request):
+            // the first valid mirror is still worth handing to the player.
+            if (fallback == null) fallback = source
+            continue
+        }
+        if (probe.code !in 200..399) {
+            // Transient server failures may still pass once the player retries;
+            // a definitive 4xx (403 hotlink block, 404 gone) should not.
+            if (probe.code >= 500 && fallback == null) fallback = source
+            continue
+        }
         val contentType = probe.header("Content-Type")
-        if (contentType?.contains("text/html", ignoreCase = true) == true) continue
+        if (!MediaUrls.looksPlayableContentType(contentType)) {
+            // A 200 that explicitly says HTML/image/etc. is a landing page or
+            // error page, never a playable fallback.
+            continue
+        }
         return source.copy(mimeHint = MediaUrls.mimeHint(url, contentType))
     }
     return fallback

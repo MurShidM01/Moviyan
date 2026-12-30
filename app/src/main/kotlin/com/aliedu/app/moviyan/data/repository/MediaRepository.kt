@@ -271,9 +271,20 @@ class MediaRepository(private val store: Store) {
     private fun normalise(value: String): String =
         value.lowercase().replace(NON_ALNUM, "")
 
-    suspend fun resolve(release: Release, details: MediaDetails): PlaybackSource? {
+    suspend fun resolve(release: Release, details: MediaDetails): PlaybackSource? =
+        resolveWith(release, details, forDownload = false)
+
+    suspend fun resolveForDownload(release: Release, details: MediaDetails): PlaybackSource? =
+        resolveWith(release, details, forDownload = true)
+
+    private suspend fun resolveWith(
+        release: Release,
+        details: MediaDetails,
+        forDownload: Boolean,
+    ): PlaybackSource? {
         val provider = provider(release.provider)
-        val source = provider.resolve(release) ?: return null
+        val source = if (forDownload) provider.resolveForDownload(release) else provider.resolve(release)
+        if (source == null) return null
         val subtitles = mutableListOf<Subtitle>()
         // Subtitles are keyed by the source provider's own id; skip them when the
         // title came from Cinemeta and the ids do not line up.

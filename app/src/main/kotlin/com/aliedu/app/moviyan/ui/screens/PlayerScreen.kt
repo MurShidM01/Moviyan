@@ -149,6 +149,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.aliedu.app.moviyan.core.CronetNet
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.core.Net
 import com.aliedu.app.moviyan.data.model.MediaDetails
 import com.aliedu.app.moviyan.data.model.ProviderKind
@@ -286,7 +287,11 @@ fun PlayerScreen(vm: MainViewModel, details: MediaDetails, release: Release, onB
                 }
                 val item = MediaItem.Builder()
                     .setUri(source.url)
-                    .apply { source.mimeHint?.let { setMimeType(it) } }
+                    // Sources stored in the database before MIME normalisation,
+                    // or mirrors like Pixeldrain returning `video/matroska`,
+                    // must map to the canonical Media3 constant or ExoPlayer
+                    // reports the file as unsupported.
+                    .apply { MediaUrls.normalizeMimeType(source.mimeHint)?.let { setMimeType(it) } }
                     .setSubtitleConfigurations(subs)
                     .build()
                 setMediaItem(item)
