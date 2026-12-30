@@ -13,6 +13,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Release notes are generated from the commits since the previous
+          # release, which needs tags and history available in the checkout.
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: gradle/actions/wrapper-validation@v6
 
@@ -66,19 +71,193 @@ jobs:
           # Read build date stamp from app build config or generate current UTC date in yyyy.MM.dd
           DATE_TAG="v$(date -u +%Y.%m.%d)"
           TAG_NAME="$DATE_TAG"
-          
+
           # If tag already exists (e.g. multiple pushes on the same day), append UTC hours/minutes
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             TAG_NAME="v$(date -u +%Y.%m.%d-%H%M)"
           fi
 
+          # Capture the previous release before creating today's, so the
+          # notes can list exactly what changed since then.
+          PREV_TAG="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""' 2>/dev/null || true)"
+          export PREV_TAG TAG_NAME
+
           RELEASE_TITLE="Moviyan $TAG_NAME"
-          
-          echo "Creating release $TAG_NAME..."
-          
+          NOTES_FILE="$GITHUB_WORKSPACE/release-notes.md"
+          export NOTES_FILE
+
+          echo "Creating release $TAG_NAME (changes since ${PREV_TAG:-the beginning})..."
+
+          python3 - <<'PY'
+          import glob
+          import os
+          import re
+          import subprocess
+
+          prev = os.environ.get("PREV_TAG", "").strip()
+          tag = os.environ.get("TAG_NAME", "").strip()
+          notes_file = os.environ["NOTES_FILE"]
+
+          if prev:
+              rev_range = f"{prev}..HEAD"
+          else:
+              rev_range = "-n 40"
+          try:
+              raw = subprocess.check_output(
+                  [
+                      "git", "log", "--no-merges", "--reverse",
+                      "--format=%s%x1f%b%x1e", rev_range,
+                  ],
+                  text=True,
+                  errors="replace",
+              )
+          except subprocess.CalledProcessError:
+              raw = ""
+
+          commits = []
+          for record in raw.split("\x1e"):
+              record = record.strip("\n")
+              if not record.strip():
+                  continue
+              subject, _, body = record.partition("\x1f")
+              commits.append((subject.strip(), body.strip()))
+
+          buckets = {
+              "features": [],
+              "fixes": [],
+              "security": [],
+              "build": [],
+          }
+          conventional = re.compile(r"^([A-Za-z]+)(?:\(([^)]+)\))?!?:\s*(.+)$")
+
+          def add(bucket, scope, text):
+              """Add one release-note bullet, dropping duplicates."""
+              scope = (scope or "").replace("_", " ").replace("-", " ").strip()
+              if scope:
+                  scope = scope[:1].upper() + scope[1:]
+              text = text.strip().rstrip(".").strip()
+              if not text:
+                  return
+              if text[:1].islower():
+                  text = text[:1].upper() + text[1:]
+              line = f"- **{scope}:** {text}" if scope else f"- {text}"
+              if line not in buckets[bucket]:
+                  buckets[bucket].append(line)
+
+          for subject, body in commits:
+              if subject.lower().startswith("merge "):
+                  continue
+              match = conventional.match(subject)
+              if match:
+                  kind = match.group(1).lower()
+                  scope = match.group(2) or ""
+                  text = match.group(3)
+              else:
+                  kind = ""
+                  scope = ""
+                  text = subject
+              lower = subject.lower()
+              if kind in ("feat", "feature", "perf", "ui", "ux", "style"):
+                  add("features", scope, text)
+              elif kind in ("fix", "bug", "bugfix"):
+                  add("fixes", scope, text)
+              elif kind in ("security", "sec"):
+                  add("security", scope, text)
+              elif kind in ("build", "ci", "chore", "docs", "refactor", "test", "tests", "deps", "release"):
+                  add("build", scope, text)
+              elif "security" in lower or lower.startswith(("harden", "remove temporary keystore")):
+                  add("security" if "security" in lower else "build", "", text)
+              elif lower.startswith(("fix", "repair", "resolve", "prevent", "stop", "keep", "make")):
+                  add("fixes", "", text)
+              elif lower.startswith(("add", "improve", "update", "rewrite", "refresh", "redesign", "show", "support")):
+                  add("features", "", text)
+              else:
+                  add("build", "", text)
+
+          headings = [
+              ("features", "New & Improved"),
+              ("fixes", "Fixes"),
+              ("security", "Security"),
+              ("build", "Under the Hood"),
+          ]
+          sections = [(heading, buckets[key]) for key, heading in headings if buckets[key]]
+
+          apk_dir = os.path.join("app", "build", "outputs", "apk", "release")
+          files = sorted(glob.glob(os.path.join(apk_dir, "*.apk")))
+          labels = {
+              "app-arm64-v8a-release.apk": "64-bit ARM, most phones",
+              "app-armeabi-v7a-release.apk": "32-bit ARM, older phones",
+              "app-x86_64-release.apk": "x86_64, emulators",
+              "app-universal-release.apk": "all architectures, fallback",
+          }
+          order = [
+              "app-arm64-v8a-release.apk",
+              "app-armeabi-v7a-release.apk",
+              "app-x86_64-release.apk",
+              "app-universal-release.apk",
+          ]
+          files.sort(key=lambda path: (
+              order.index(os.path.basename(path))
+              if os.path.basename(path) in order else len(order),
+              path,
+          ))
+
+          def human_size(path):
+              size = os.path.getsize(path)
+              if size >= 1024 * 1024 * 1024:
+                  return f"{size / (1024 ** 3):.1f} GB"
+              if size >= 1024 * 1024:
+                  return f"{size / (1024 ** 2):.1f} MB"
+              return f"{max(1, size // 1024)} KB"
+
+          parts = ["## What's New", ""]
+          if not commits:
+              parts += ["Maintenance and stability improvements.", ""]
+          else:
+              summary = []
+              if buckets["features"]:
+                  summary.append(f"{len(buckets['features'])} improvement"
+                                 f"{'' if len(buckets['features']) == 1 else 's'}")
+              if buckets["fixes"]:
+                  summary.append(f"{len(buckets['fixes'])} fix"
+                                 f"{'' if len(buckets['fixes']) == 1 else 'es'}")
+              if buckets["security"]:
+                  summary.append(f"{len(buckets['security'])} security update"
+                                 f"{'' if len(buckets['security']) == 1 else 's'}")
+              if buckets["build"]:
+                  summary.append(f"{len(buckets['build'])} maintenance update"
+                                 f"{'' if len(buckets['build']) == 1 else 's'}")
+              if summary:
+                  parts += ["This release includes " + ", ".join(summary) + ".", ""]
+
+          if sections:
+              for heading, lines in sections:
+                  parts.append(f"### {heading}")
+                  parts.extend(lines)
+                  parts.append("")
+          else:
+              parts += ["### Improvements", "- Maintenance and stability improvements.", ""]
+
+          parts += ["---", "", "**Downloads**:"]
+          for path in files:
+              name = os.path.basename(path)
+              label = labels.get(name, "APK package")
+              parts.append(f"- `{name}` — {label} ({human_size(path)})")
+          parts += [
+              "",
+              "Install directly from the APK that matches your device. "
+              "The app never installs updates on its own — update prompts open this release page.",
+              "",
+          ]
+
+          with open(notes_file, "w", encoding="utf-8") as handle:
+              handle.write("\n".join(parts))
+          print(f"Wrote {notes_file} for {tag}")
+          PY
+
           cd app/build/outputs/apk/release
-          
+
           gh release create "$TAG_NAME" \
             --title "$RELEASE_TITLE" \
-            --notes "Automated release built from main branch on $(date -u +'%Y-%m-%d %H:%M UTC'). Includes per-ABI APK splits (arm64-v8a, armeabi-v7a, x86_64, universal)." \
+            --notes-file "$NOTES_FILE" \
             *.apk
