@@ -2,7 +2,6 @@ package com.aliedu.app.moviyan.ui.state
 
 import android.app.Application
 import android.media.MediaCodecList
-import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -15,7 +14,6 @@ import com.aliedu.app.moviyan.MoviyanApplication
 import com.aliedu.app.moviyan.core.AdultContent
 import com.aliedu.app.moviyan.core.ErrorText
 import com.aliedu.app.moviyan.core.PlaybackSelection
-import com.aliedu.app.moviyan.core.UpdateInstaller
 import com.aliedu.app.moviyan.core.Updates
 import com.aliedu.app.moviyan.core.runCatchingCancellable
 import com.aliedu.app.moviyan.data.prefs.HistoryEntry
@@ -117,9 +115,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
-    var updateDownload by mutableStateOf<UpdateDownload>(UpdateDownload.Idle)
-        private set
-    private var updateJob: Job? = null
     private var lastUpdateCheck = 0L
     var searchQuery by mutableStateOf("")
         private set
@@ -851,7 +846,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         UpdateState.Available(
                             version = release.version,
                             url = release.url,
-                            apk = Updates.apkFor(release, Build.SUPPORTED_ABIS.toList()),
                             notes = release.body,
                             publishedAt = release.publishedAt,
                         )
@@ -863,63 +857,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Updates.Check.Failed -> UpdateState.Unavailable
             }
         }
-    }
-
-    /** Downloads the matching release APK into the cache, reporting progress. */
-    fun startUpdateDownload() {
-        val available = updateState as? UpdateState.Available ?: return
-        val asset = available.apk
-        if (asset == null) {
-            updateDownload = UpdateDownload.Failed(
-                available.version,
-                "No download is available for this device yet.",
-            )
-            return
-        }
-        if (updateDownload is UpdateDownload.Downloading) return
-        updateJob?.cancel()
-        updateJob = viewModelScope.launch {
-            updateDownload = UpdateDownload.Downloading(available.version, 0f, 0L, asset.size)
-            try {
-                UpdateInstaller.download(getApplication(), available.version, asset).collect { progress ->
-                    updateDownload = when (progress) {
-                        is UpdateInstaller.Progress.Percent -> UpdateDownload.Downloading(
-                            version = available.version,
-                            fraction = progress.fraction,
-                            received = progress.received,
-                            total = progress.total,
-                        )
-                        is UpdateInstaller.Progress.Done ->
-                            UpdateDownload.Ready(available.version, progress.file)
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (t: Throwable) {
-                if (BuildConfig.DEBUG) Log.w("MoviyanUpdate", "Update download failed", t)
-                val friendly = ErrorText.of(t).let {
-                    if (it == ErrorText.GENERIC) "The update couldn't be downloaded. Try again." else it
-                }
-                updateDownload = UpdateDownload.Failed(available.version, friendly)
-            }
-        }
-    }
-
-    /** Opens the system installer for the APK that was just downloaded. */
-    fun installUpdate() {
-        val ready = updateDownload as? UpdateDownload.Ready ?: return
-        val context = getApplication<Application>()
-        if (!UpdateInstaller.canInstall(context)) {
-            UpdateInstaller.requestInstallPermission(context)
-            return
-        }
-        runCatching { UpdateInstaller.install(context, ready.file) }
-            .onFailure {
-                updateDownload = UpdateDownload.Failed(
-                    ready.version,
-                    "Couldn't open the installer. Try again.",
-                )
-            }
     }
 
     fun setTheme(theme: String) = persist { store.setTheme(theme) }

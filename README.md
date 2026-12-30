@@ -228,7 +228,7 @@ Every build carries the date it was produced, so versions sort correctly and mat
 
 The stamp is generated in `app/build.gradle.kts` and exposed to the app as `BuildConfig.BUILD_STAMP`. The time zone resolves from `-Pmoviyan.timezone`, then `$TZ`, then the device's `persist.sys.timezone`, then the host default.
 
-On launch the splash screen checks GitHub for the newest release. When a newer build is available, the in-app updater downloads the APK for the device's ABI, verifies its signing certificate, and hands it to the system installer.
+On launch the splash screen checks GitHub for the newest release. When a newer build is available, the app opens the GitHub release page in your browser; it never downloads or installs APK packages itself and does not request the install-packages permission.
 
 ---
 

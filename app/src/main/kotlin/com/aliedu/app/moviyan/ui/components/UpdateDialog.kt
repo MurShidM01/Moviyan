@@ -2,7 +2,6 @@ package com.aliedu.app.moviyan.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,26 +38,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.aliedu.app.moviyan.R
 import com.aliedu.app.moviyan.core.Changelog
-import com.aliedu.app.moviyan.data.model.formatSize
-import com.aliedu.app.moviyan.ui.state.UpdateDownload
 import com.aliedu.app.moviyan.ui.theme.LocalMoviyanPalette
 import com.aliedu.app.moviyan.ui.theme.onAccent
-import java.util.Locale
 
 /**
- * The one place an update is offered: check, download and install all happen
- * inside this dialog, without sending the viewer to a browser.
+ * The one place a required update is announced. The app never downloads or
+ * installs packages; the viewer opens the release page in their browser and
+ * installs the APK from there.
  */
 @Composable
 fun UpdateDialog(
     version: String,
-    download: UpdateDownload,
-    hasApk: Boolean,
-    apkSize: Long?,
     notes: String?,
     publishedAt: String?,
-    onUpdate: () -> Unit,
-    onInstall: () -> Unit,
     onOpenRelease: () -> Unit,
 ) {
     val palette = LocalMoviyanPalette.current
@@ -123,11 +109,7 @@ fun UpdateDialog(
                 Spacer(Modifier.height(18.dp))
 
                 Text(
-                    if (hasApk) {
-                        "A newer build is required to keep using Moviyan. It downloads and installs right here."
-                    } else {
-                        "A newer build is required to keep using Moviyan. Open the release page to get it."
-                    },
+                    "A newer build is required to keep using Moviyan. Open the release page in your browser to download it.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -136,67 +118,13 @@ fun UpdateDialog(
 
                 ChangelogCard(notes = notes, publishedAt = publishedAt)
 
-                Spacer(Modifier.height(18.dp))
-
-                when (val state = download) {
-                    is UpdateDownload.Downloading -> DownloadingBlock(
-                        fraction = state.fraction,
-                        received = state.received,
-                        total = state.total,
-                    )
-
-                    is UpdateDownload.Ready -> ReadyBlock()
-
-                    is UpdateDownload.Failed -> FailedBlock(state.message)
-
-                    UpdateDownload.Idle -> IdleBlock(version, apkSize)
-                }
-
                 Spacer(Modifier.height(20.dp))
 
-                when (download) {
-                    is UpdateDownload.Downloading -> Text(
-                        "Keep the app open until the download finishes.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    is UpdateDownload.Ready -> DialogAction(
-                        text = "Install update",
-                        onClick = onInstall,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    is UpdateDownload.Failed -> {
-                        // A failed download must not trap the viewer behind a
-                        // non-dismissable dialog: the release page is always a
-                        // way out, including when the release has no APK for
-                        // this device at all.
-                        DialogAction(
-                            text = "Try again",
-                            onClick = onUpdate,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        ReleaseLink(onOpenRelease)
-                    }
-
-                    UpdateDownload.Idle -> if (hasApk) {
-                        DialogAction(
-                            text = "Update now",
-                            onClick = onUpdate,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        DialogAction(
-                            text = "Open release page",
-                            onClick = onOpenRelease,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+                DialogAction(
+                    text = "Open release page",
+                    onClick = onOpenRelease,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -317,127 +245,6 @@ private fun inlineMarkdown(text: String): AnnotatedString {
             index = match.range.last + 1
         }
         if (index < clean.length) append(clean.substring(index))
-    }
-}
-
-@Composable
-private fun IdleBlock(version: String, apkSize: Long?) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Rounded.Download,
-            contentDescription = null,
-            tint = LocalMoviyanPalette.current.accent,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "Version $version is ready to download",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        formatSize(apkSize)?.let { size ->
-            Text(
-                size,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DownloadingBlock(fraction: Float, received: Long, total: Long) {
-    val palette = LocalMoviyanPalette.current
-    Column {
-        LinearProgressIndicator(
-            progress = { fraction.coerceIn(0f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape),
-            color = palette.accent,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                "Downloading update",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                buildString {
-                    append(String.format(Locale.US, "%d%%", (fraction * 100).toInt()))
-                    val done = formatSize(received)
-                    val all = formatSize(total)
-                    if (done != null && all != null) append("  ·  $done of $all")
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReadyBlock() {
-    val palette = LocalMoviyanPalette.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            Icons.Rounded.CheckCircle,
-            contentDescription = null,
-            tint = palette.accent,
-            modifier = Modifier.size(17.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "Downloaded. Tap Install to finish.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-@Composable
-private fun FailedBlock(message: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            Icons.Rounded.ErrorOutline,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(17.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-}
-
-@Composable
-private fun ReleaseLink(onClick: () -> Unit) {
-    Pressable(onClick = onClick) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                "Open release page",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 

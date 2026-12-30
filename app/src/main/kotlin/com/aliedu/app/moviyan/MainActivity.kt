@@ -138,13 +138,8 @@ class MainActivity : ComponentActivity() {
                     if (splashDone && update is UpdateState.Available) {
                         UpdateDialog(
                             version = update.version,
-                            download = vm.updateDownload,
-                            hasApk = update.apk != null,
-                            apkSize = update.apk?.size,
                             notes = update.notes,
                             publishedAt = update.publishedAt,
-                            onUpdate = { vm.startUpdateDownload() },
-                            onInstall = { vm.installUpdate() },
                             onOpenRelease = {
                                 val parsed = Uri.parse(update.url)
                                 val host = parsed.host?.lowercase().orEmpty()
