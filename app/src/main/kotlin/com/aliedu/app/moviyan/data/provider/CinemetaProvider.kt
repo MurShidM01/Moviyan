@@ -21,6 +21,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLEncoder
 
 /**
@@ -170,7 +171,7 @@ class CinemetaProvider : Provider {
                 type = if (type == "series") MediaType.SERIES else MediaType.MOVIE,
                 year = Text.year(meta.str("releaseInfo")),
                 poster = upgradePoster(meta.str("poster")),
-                backdrop = meta.str("background"),
+                backdrop = upgradeBackdrop(meta.str("background")),
                 rating = meta.str("imdbRating"),
                 genres = meta.genreList(),
             )
@@ -183,8 +184,43 @@ class CinemetaProvider : Provider {
         runCatching { (this as? kotlinx.serialization.json.JsonPrimitive)?.content }.getOrNull()
             ?.takeIf { it.isNotBlank() && it != "null" }
 
-    private fun upgradePoster(url: String?): String? =
-        url?.replace("/poster/small/", "/poster/large/")
+    /**
+     * The `images.metahub.space` edge cache answers large posters with WebP or
+     * 307 redirects depending on its cache entry, which some Android image
+     * decoders refuse. The `live.metahub.space` origin consistently serves JPEG
+     * for both posters and backdrops, so rewrite to it while keeping the
+     * higher-resolution asset.
+     */
+    internal fun upgradePoster(url: String?): String? =
+        rewriteMetahub(url) { path ->
+            path.replace("/poster/small/", "/poster/large/")
+                .replace("/poster/medium/", "/poster/large/")
+        }
+
+    internal fun upgradeBackdrop(url: String?): String? =
+        rewriteMetahub(url) { path ->
+            path.replace("/background/medium/", "/background/large/")
+                .replace("/background/small/", "/background/large/")
+        }
+
+    private fun rewriteMetahub(url: String?, pathTransform: (String) -> String): String? {
+        val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return url
+        val parsed = trimmed.toHttpUrlOrNull() ?: return trimmed
+        val host = parsed.host.lowercase()
+        if (host != "images.metahub.space" && host != "live.metahub.space") return trimmed
+        val rewritten = parsed.newBuilder()
+            .scheme("https")
+            .host("live.metahub.space")
+            .build()
+            .toString()
+        // The path is already normalised by HttpUrl; apply the size swap on
+        // the path portion only so query strings are left untouched.
+        val split = rewritten.indexOf('/', 8)
+        if (split < 0) return rewritten
+        val pathEnd = rewritten.indexOf('?', split).let { if (it < 0) rewritten.length else it }
+        val path = rewritten.substring(split, pathEnd)
+        return rewritten.substring(0, split) + pathTransform(path) + rewritten.substring(pathEnd)
+    }
 
     private fun splitId(id: String): Pair<String, String> =
         if (id.startsWith("series:")) "series" to id.removePrefix("series:")
