@@ -68,12 +68,14 @@ class AppContainer(application: Application) {
         // the same quality again so the download can pick up where it stopped.
         val details = row.toDetails()
         val bundle = repo.releases(details, row.season, row.episode)
-        val release = bundle.releases.firstOrNull {
+        val release = row.releaseKey?.let { key ->
+            bundle.releases.firstOrNull { it.key == key }
+        } ?: bundle.releases.firstOrNull {
             it.quality == row.quality &&
                 (it.season ?: 0) == row.season &&
                 (it.episode ?: 0) == row.episode
         } ?: bundle.releases.firstOrNull { it.quality == row.quality }
-        release?.let { repo.resolve(it, details) }
+        release?.let { repo.resolveForDownload(it, details) }
     }
 
     init {

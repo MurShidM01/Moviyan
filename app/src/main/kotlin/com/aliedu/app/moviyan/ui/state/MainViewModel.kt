@@ -44,9 +44,14 @@ import com.aliedu.app.moviyan.data.provider.AddonConfig
 import com.aliedu.app.moviyan.data.provider.AddonRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +62,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val FAMILY_BLOCKED = "Family mode is on — this title is hidden"
 
@@ -201,6 +207,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var playJob: Job? = null
     private var resumeJob: Job? = null
     private var downloadBatchJob: Job? = null
+    private var downloadBatchToken = 0
     private var noticeJob: Job? = null
     private var lastHomeAttempt = 0L
     private var homeRequest = 0
@@ -956,30 +963,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             clearNoticeLater()
             return
         }
-        downloadBatchJob?.cancel()
+        val targets = releases.filterNot { it.isStreamOnly }.distinctBy { it.key }
+        if (targets.isEmpty()) {
+            downloadNotice = "This source can only be streamed"
+            clearNoticeLater()
+            return
+        }
+        val token = beginDownloadBatch()
         downloadBatchJob = viewModelScope.launch {
-            downloadBusy = true
             try {
-                val targets = releases.filterNot { it.isStreamOnly }
-                    .distinctBy { it.key }
-                if (targets.isEmpty()) {
-                    downloadNotice = "This source can only be streamed"
-                    clearNoticeLater()
-                    return@launch
+                val done = AtomicInteger(0)
+                val added = AtomicInteger(0)
+                val gate = Semaphore(3)
+                val total = targets.size
+                downloadNotice = "Adding 1 of $total…"
+                coroutineScope {
+                    targets.map { release ->
+                        async {
+                            gate.withPermit {
+                                if (queueDownload(d, release)) added.incrementAndGet()
+                                val count = done.incrementAndGet()
+                                downloadNotice = "Adding $count of $total…"
+                            }
+                        }
+                    }.awaitAll()
                 }
-                var added = 0
-                targets.forEachIndexed { index, release ->
-                    downloadNotice = "Adding ${index + 1} of ${targets.size}…"
-                    if (queueDownload(d, release)) added++
-                }
+                val count = added.get()
                 downloadNotice = when {
-                    added == 0 -> "None of these sources could be downloaded"
-                    added == 1 -> "Download added"
-                    else -> "$added downloads added"
+                    count == 0 -> "None of these sources could be downloaded"
+                    count == 1 -> "Download added"
+                    else -> "$count downloads added"
                 }
                 clearNoticeLater()
             } finally {
-                downloadBusy = false
+                finishDownloadBatch(token)
             }
         }
     }
@@ -1000,46 +1017,79 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             clearNoticeLater()
             return
         }
-        downloadBatchJob?.cancel()
+        val ordered = episodes.distinct().sorted()
+        val token = beginDownloadBatch()
         downloadBatchJob = viewModelScope.launch {
-            downloadBusy = true
             try {
-                val ordered = episodes.distinct().sorted()
-                var added = 0
-                var streamOnlyOnly = false
-                ordered.forEachIndexed { index, episode ->
-                    downloadNotice = "Adding ${index + 1} of ${ordered.size}…"
-                    val bundle = runCatchingCancellable {
-                        repo.releases(d, season, episode, activeKinds())
-                    }.getOrNull() ?: return@forEachIndexed
-                    val saveable = bundle.copy(releases = bundle.releases.filterNot { it.isStreamOnly })
-                    if (saveable.releases.isEmpty() && bundle.releases.any { it.isStreamOnly }) {
-                        streamOnlyOnly = true
-                    }
-                    val picks = if (qualities.isEmpty()) {
-                        listOfNotNull(bestRelease(saveable))
-                    } else {
-                        qualities.mapNotNull { wanted ->
-                            saveable.releases.firstOrNull { it.quality?.equals(wanted, true) == true }
-                        }.ifEmpty { listOfNotNull(bestRelease(saveable)) }
-                    }
-                    picks.forEach { release -> if (queueDownload(d, release)) added++ }
+                val done = AtomicInteger(0)
+                val added = AtomicInteger(0)
+                val streamOnlyOnly = AtomicInteger(0)
+                val gate = Semaphore(3)
+                val total = ordered.size
+                downloadNotice = "Adding 1 of $total…"
+                coroutineScope {
+                    ordered.map { episode ->
+                        async {
+                            gate.withPermit {
+                                val bundle = runCatchingCancellable {
+                                    repo.releases(d, season, episode, activeKinds())
+                                }.getOrNull()
+                                if (bundle != null) {
+                                    val saveable = bundle.copy(
+                                        releases = bundle.releases.filterNot { it.isStreamOnly }
+                                    )
+                                    if (saveable.releases.isEmpty() && bundle.releases.any { it.isStreamOnly }) {
+                                        streamOnlyOnly.incrementAndGet()
+                                    }
+                                    val picks = if (qualities.isEmpty()) {
+                                        listOfNotNull(bestRelease(saveable))
+                                    } else {
+                                        qualities.mapNotNull { wanted ->
+                                            saveable.releases.firstOrNull {
+                                                it.quality?.equals(wanted, true) == true
+                                            }
+                                        }.ifEmpty { listOfNotNull(bestRelease(saveable)) }
+                                    }
+                                    picks.forEach { release ->
+                                        if (queueDownload(d, release)) added.incrementAndGet()
+                                    }
+                                }
+                                val count = done.incrementAndGet()
+                                downloadNotice = "Adding $count of $total…"
+                            }
+                        }
+                    }.awaitAll()
                 }
+                val count = added.get()
                 downloadNotice = when {
-                    added == 0 && streamOnlyOnly -> "This episode can only be streamed"
-                    added == 0 -> "None of these sources could be downloaded"
-                    added == 1 -> "Download added"
-                    else -> "$added downloads added"
+                    count == 0 && streamOnlyOnly.get() > 0 -> "This episode can only be streamed"
+                    count == 0 -> "None of these sources could be downloaded"
+                    count == 1 -> "Download added"
+                    else -> "$count downloads added"
                 }
                 clearNoticeLater()
             } finally {
-                downloadBusy = false
+                finishDownloadBatch(token)
             }
         }
     }
 
+    /** Cancels any previous batch and marks this one as the busy owner. */
+    private fun beginDownloadBatch(): Int {
+        val token = ++downloadBatchToken
+        downloadBatchJob?.cancel()
+        downloadBusy = true
+        return token
+    }
+
+    private fun finishDownloadBatch(token: Int) {
+        // A cancelled older batch must not clear the spinner of a newer one.
+        if (token == downloadBatchToken) downloadBusy = false
+    }
+
     private suspend fun queueDownload(d: MediaDetails, release: Release): Boolean {
-        val source = runCatchingCancellable { repo.resolve(release, d) }.getOrNull() ?: return false
+        val source = runCatchingCancellable { repo.resolveForDownload(release, d) }.getOrNull()
+            ?: return false
         if (!container.downloads.isDownloadable(source.url, source.headers)) return false
         return runCatchingCancellable { container.downloads.enqueue(d, release, source) }
             .getOrDefault(false)

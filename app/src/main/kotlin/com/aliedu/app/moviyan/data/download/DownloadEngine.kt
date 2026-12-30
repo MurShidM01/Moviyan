@@ -3,6 +3,7 @@ package com.aliedu.app.moviyan.data.download
 import android.content.Context
 import android.os.Environment
 import com.aliedu.app.moviyan.core.ErrorText
+import com.aliedu.app.moviyan.core.MediaUrls
 import com.aliedu.app.moviyan.data.db.DbJson
 import com.aliedu.app.moviyan.data.db.DownloadDao
 import com.aliedu.app.moviyan.data.db.DownloadEntity
@@ -39,9 +40,12 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.zip.ZipInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -127,6 +131,7 @@ class DownloadEngine(
         if (isDirectFile(url)) return true
         val path = url.substringBefore('?').substringBefore('#').lowercase()
         if (STREAM_EXTENSIONS.any { path.endsWith(it) }) return false
+        val mediaZip = MEDIA_ZIP_EXTENSIONS.keys.any { path.endsWith(it) }
 
         val headerMap = headers.associate { it.name to it.value }
         // Signed CDN URLs reject a browser UA; only supply the neutral media UA
@@ -139,9 +144,13 @@ class DownloadEngine(
 
         val type = probe.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
         if (type.startsWith("video/") || type in OCTET_STREAMS) return true
+        // Some TBOX links are real single-video ZIP archives. They are still
+        // downloadable because finish() unpacks the video before saving it.
+        if (mediaZip && type in ZIP_TYPES) return true
 
         val disposition = probe.header("Content-Disposition").orEmpty().lowercase()
-        return disposition.contains("attachment") && DIRECT_EXTENSIONS.any { disposition.contains(it) }
+        return disposition.contains("attachment") &&
+            (DIRECT_EXTENSIONS.any { disposition.contains(it) } || mediaZip)
     }
 
     suspend fun enqueue(details: MediaDetails, release: Release, source: PlaybackSource): Boolean {
@@ -151,7 +160,11 @@ class DownloadEngine(
             append(details.id.key)
             append(":s").append(season).append("e").append(episode)
             append(":").append(release.quality ?: "hd")
-            append(":").append(release.resourceId ?: release.filename.hashCode())
+            // Filenames alone collide for distinct 4KHDHub files, and the old
+            // filename hashCode() could collide too. Mirror identity plus the
+            // full filename keeps two same-quality releases apart.
+            append(":").append(release.resourceId ?: release.directUrl ?: release.filename)
+            append(":").append(release.filename)
         }
         val existing = dao.get(id)
         when (existing?.status) {
@@ -182,6 +195,7 @@ class DownloadEngine(
             DownloadEntity(
                 id = id,
                 mediaKey = details.id.key,
+                releaseKey = release.key,
                 detailsJson = DbJson.encodeToString(MediaDetails.serializer(), details),
                 title = details.title,
                 poster = details.poster,
@@ -476,22 +490,99 @@ class DownloadEngine(
     }
 
     private suspend fun finish(row: DownloadEntity, part: File, target: File, bytes: Long) {
-        if (target.exists()) target.delete()
-        if (!part.renameTo(target)) {
-            part.copyTo(target, overwrite = true)
-            part.delete()
+        val finalBytes = unpackZipIfNeeded(row, part, target, bytes)
+        if (part.exists()) {
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
         }
-        dao.complete(row.id, target.absolutePath, bytes)
+        dao.complete(row.id, target.absolutePath, finalBytes)
         live.update { it - row.id }
+    }
+
+    /**
+     * TBOX's `.mkv.zip` links come in two flavours: some stream a raw
+     * Matroska file, others serve a genuine ZIP with one video entry. Saving
+     * the archive bytes under a `.mkv` name produced a file no player could
+     * open, so detect the ZIP signature and unpack the video instead.
+     */
+    private suspend fun unpackZipIfNeeded(
+        row: DownloadEntity,
+        part: File,
+        target: File,
+        bytes: Long,
+    ): Long {
+        if (!isVideoFileName(target.name) || !looksLikeZip(part)) return bytes
+        val temp = File(target.absolutePath + ".extract")
+        temp.delete()
+        var extracted: Long? = null
+        try {
+            ZipInputStream(BufferedInputStream(part.inputStream())).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && isVideoFileName(entry.name)) {
+                        BufferedOutputStream(temp.outputStream()).use { output ->
+                            val buffer = ByteArray(256 * 1024)
+                            var count = 0L
+                            var chunks = 0
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = zip.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                count += read
+                                if (++chunks % 16 == 0) {
+                                    live.update { it + (row.id to Live(count, row.totalBytes, 0)) }
+                                    dao.setProgress(row.id, count)
+                                }
+                            }
+                            extracted = count
+                        }
+                        break
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+            val result = extracted ?: throw IOException("The downloaded archive did not contain a video file")
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            part.delete()
+            return result
+        } catch (t: Throwable) {
+            temp.delete()
+            throw t
+        }
+    }
+
+    private fun looksLikeZip(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            val head = ByteArray(4)
+            input.read(head) == 4 &&
+                head[0] == 'P'.code.toByte() &&
+                head[1] == 'K'.code.toByte() &&
+                (head[2] == 3.toByte() || head[2] == 5.toByte() || head[2] == 7.toByte())
+        }
+    }.getOrDefault(false)
+
+    private fun isVideoFileName(name: String): Boolean {
+        val lower = name.lowercase()
+        return VIDEO_EXTENSIONS.any { lower.endsWith(it) }
     }
 
     private fun extensionOf(source: PlaybackSource): String {
         val path = source.url.substringBefore('?').substringBefore('#').lowercase()
+        MEDIA_ZIP_EXTENSIONS.entries.firstOrNull { path.endsWith(it.key) }?.let { return it.value }
         if (DIRECT_EXTENSIONS.any { path.endsWith(it) }) return path.substringAfterLast('.')
             .let { ".$it" }
         // Mirrors that hide the file behind an API path still tell us what it is
         // through Content-Type, so the saved file keeps a matching suffix.
-        return when (source.mimeHint?.lowercase()) {
+        return when (MediaUrls.normalizeMimeType(source.mimeHint)) {
             "video/x-matroska" -> ".mkv"
             "video/webm" -> ".webm"
             "video/quicktime" -> ".mov"
@@ -548,12 +639,27 @@ class DownloadEngine(
         .ifBlank { "video" }
 
     companion object {
-        private val DIRECT_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts")
+        private val VIDEO_EXTENSIONS = listOf(".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts")
+        private val DIRECT_EXTENSIONS = VIDEO_EXTENSIONS
         private val STREAM_EXTENSIONS = listOf(".m3u8", ".mpd")
+        // TBOX hides a direct video behind a misleading `.mkv.zip` suffix.
+        private val MEDIA_ZIP_EXTENSIONS = mapOf(
+            ".mkv.zip" to ".mkv",
+            ".mp4.zip" to ".mp4",
+            ".webm.zip" to ".webm",
+            ".avi.zip" to ".avi",
+            ".mov.zip" to ".mov",
+        )
         private val OCTET_STREAMS = setOf(
             "application/octet-stream",
             "binary/octet-stream",
             "application/x-matroska",
+        )
+        private val ZIP_TYPES = setOf(
+            "application/zip",
+            "application/x-zip",
+            "application/x-zip-compressed",
+            "multipart/x-zip",
         )
     }
 }

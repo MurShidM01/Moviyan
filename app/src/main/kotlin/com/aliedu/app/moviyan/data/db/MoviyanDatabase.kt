@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ResumeEntity::class,
         DownloadEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class MoviyanDatabase : RoomDatabase() {
@@ -30,9 +30,15 @@ abstract class MoviyanDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN releaseKey TEXT")
+            }
+        }
+
         fun build(context: Context): MoviyanDatabase =
             Room.databaseBuilder(context, MoviyanDatabase::class.java, "moviyan.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         db.execSQL("PRAGMA foreign_keys = ON")

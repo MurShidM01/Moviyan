@@ -41,6 +41,8 @@ data class ResumeEntity(
 data class DownloadEntity(
     @PrimaryKey val id: String,
     val mediaKey: String,
+    /** Identity of the picked release, so a signed-URL refresh re-resolves the same file. */
+    val releaseKey: String? = null,
     val detailsJson: String,
     val title: String,
     val poster: String?,

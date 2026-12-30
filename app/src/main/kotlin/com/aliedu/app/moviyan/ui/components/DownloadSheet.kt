@@ -3,9 +3,11 @@ package com.aliedu.app.moviyan.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -80,7 +82,7 @@ fun DownloadSheet(
     val palette = LocalMoviyanPalette.current
     val haptics = LocalHapticFeedback.current
     BackHandler(onBack = onDismiss)
-    var chosenEpisodes by remember(season) { mutableStateOf(setOf(currentEpisode)) }
+    var chosenEpisodes by remember(season, currentEpisode) { mutableStateOf(setOf(currentEpisode)) }
     // Keep the selection across a reload of the same title. Keying this on
     // `releases` reset the ticks whenever the source list was rebuilt, which
     // made the Download button fall back to "0 files" right after picking one.
@@ -118,12 +120,19 @@ fun DownloadSheet(
 
     val canConfirm = if (isSeries) chosenEpisodes.isNotEmpty() else chosenReleases.isNotEmpty()
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
-            .clickable(onClick = onDismiss)
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Keep the scrim as a sibling behind the sheet. The sheet then only
+        // needs to swallow taps on its own blank areas instead of consuming
+        // every pointer event, so buttons and the nested scroll keep working.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDismiss() })
+                }
+        )
+        val listMaxHeight = minOf(360.dp, maxHeight * 0.55f)
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -131,14 +140,8 @@ fun DownloadSheet(
                 .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .background(MaterialTheme.colorScheme.surface)
                 .navigationBarsPadding()
-                // Swallow taps on the sheet body without adding a fake
-                // clickable button to the accessibility tree.
                 .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent().changes.forEach { it.consume() }
-                        }
-                    }
+                    detectTapGestures { }
                 }
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
@@ -163,7 +166,7 @@ fun DownloadSheet(
 
             Column(
                 Modifier
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = listMaxHeight)
                     .verticalScroll(rememberScrollState())
             ) {
                 if (isSeries) {
